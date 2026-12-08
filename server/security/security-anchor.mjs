@@ -105,6 +105,21 @@ export function createSecurityAnchor({ dataDirectory, env = process.env }) {
       });
     },
     read,
+    advance(expectedGeneration, operationId) {
+      const current = read();
+      if (current.generation !== expectedGeneration) {
+        throw new Error('Security anchor generation changed; recovery cannot advance it.');
+      }
+      if (typeof operationId !== 'string' || operationId.length < 16 || operationId.length > 128) {
+        throw new Error('A stable recovery operation ID is required.');
+      }
+      return write({
+        ...current,
+        generation: current.generation + 1,
+        operationId,
+        updatedAt: new Date().toISOString(),
+      });
+    },
     assertGeneration(workspaceId, databaseGeneration) {
       const current = read();
       if (current.workspaceId !== workspaceId || current.generation !== databaseGeneration) {
