@@ -6,6 +6,11 @@ import { createReviewStore } from '../storage/review-store.mjs';
 import { createSecurityAnchor } from '../security/security-anchor.mjs';
 import { hashOpaqueToken, hashPassword, normalizeEmail } from '../security/auth.mjs';
 
+async function ask(prompt) {
+  try { return await prompts.question(prompt); }
+  finally { prompts.close(); }
+}
+
 function readHidden(prompt) {
   return new Promise((resolve, reject) => {
     if (!stdin.isTTY || typeof stdin.setRawMode !== 'function') {
@@ -54,11 +59,9 @@ async function main() {
       throw new Error('Existing security anchor is not in the initial generation; bootstrap is blocked.');
     }
 
-    const email = (await prompts.question('Owner email: ')).trim();
-    const displayName = (await prompts.question('Owner display name: ')).trim();
-    prompts.close();
-
-    if (!email || email.length > 254 || !displayName || displayName.length > 160) {
+    const email = (await ask('Owner email: ')).trim();
+    const displayName = (await ask('Owner display name: ')).trim();
+    if (!email || email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || !displayName || displayName.length > 160) {
       throw new Error('A valid owner email and display name are required.');
     }
 
@@ -72,6 +75,12 @@ async function main() {
     if (!Number.isSafeInteger(ttlHours) || ttlHours < 1 || ttlHours > 720) {
       throw new Error('MAJLIS_RECOVERY_SECRET_TTL_HOURS must be an integer from 1 to 720.');
     }
+    stdout.write('\nA recovery secret has been generated. Store it offline before continuing.\n');
+    stdout.write(`Recovery secret: ${recoverySecret}\n`);
+    stdout.write('Do not place the recovery secret in email, chat, source control, or application logs.\n');
+    const saved = (await ask('Type SAVED after storing the recovery secret offline: ')).trim();
+    if (saved !== 'SAVED') throw new Error('Bootstrap stopped before creating the owner account.');
+
     const result = store.crm.bootstrapOwner({
       userId: randomUUID(),
       email,
@@ -86,11 +95,9 @@ async function main() {
       expiresAt: new Date(now.getTime() + ttlHours * 60 * 60 * 1000).toISOString(),
     });
 
-    stdout.write('\nOwner bootstrap completed. Store this recovery secret offline; it is shown only once.\n');
-    stdout.write(`Workspace: ${result.workspaceId}\nOwner user ID: ${result.userId}\nRecovery secret: ${recoverySecret}\n`);
-    stdout.write('Do not place the recovery secret in email, chat, source control, or application logs.\n');
+    stdout.write('\nOwner bootstrap completed.\n');
+    stdout.write(`Workspace: ${result.workspaceId}\nOwner user ID: ${result.userId}\n`);
   } finally {
-    prompts.close();
     if (store) store.close();
   }
 }
