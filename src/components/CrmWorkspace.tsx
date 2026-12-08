@@ -55,6 +55,7 @@ export function LoginPanel({ locale, onLogin }: {
   </section>;
 }
 
+type ClientAccessGrant = { id: string; userId: string; scope: string; status: string; startsAt: string | null; expiresAt: string | null; reason?: string };
 type Client = { id: string; name: string; websiteHost: string | null; status: string; activeContactCount: number };
 const LEAD_TRANSITIONS: Record<string, string[]> = {
   new: ['qualifying','nurture','disqualified'],
@@ -84,6 +85,11 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
+  const [grants, setGrants] = useState<ClientAccessGrant[]>([]);
+  const [grantUserId, setGrantUserId] = useState('');
+  const [grantScope, setGrantScope] = useState('client.read');
+  const [grantReason, setGrantReason] = useState('');
+  const [grantExpiresAt, setGrantExpiresAt] = useState('');
   const ar = locale === 'ar';
   const owner = role === 'agency_owner';
 
@@ -107,6 +113,12 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
       const data = await response.json();
       if (!response.ok) throw new Error(errorMessage(data, 'Unable to load client details.'));
       setSelected(data.data.client);
+      if (owner) {
+        const grantResponse = await fetch(`/api/crm/clients/${client.id}/access-grants`, { credentials: 'same-origin', cache: 'no-store' });
+        const grantData = await grantResponse.json();
+        if (!grantResponse.ok) throw new Error(errorMessage(grantData, 'Unable to load client access grants.'));
+        setGrants(grantData.data?.grants || []);
+      } else setGrants([]);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Unable to load client details.');
     }
@@ -126,6 +138,46 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
       setName(''); setWebsite(''); setNotice(ar ? 'تم إنشاء العميل.' : 'Client created.');
       await load();
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to create client.'); }
+  }
+
+  async function createGrant(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/clients/${selected.id}/access-grants`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          userId: grantUserId, scopes: [grantScope], reason: grantReason,
+          expiresAt: grantExpiresAt ? new Date(grantExpiresAt).toISOString() : null,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to grant client access.'));
+      setGrantUserId(''); setGrantReason(''); setGrantExpiresAt('');
+      setNotice(ar ? 'تم منح صلاحية العميل.' : 'Client access granted.');
+      const refreshed = await fetch(`/api/crm/clients/${selected.id}/access-grants`, { credentials: 'same-origin', cache: 'no-store' });
+      const refreshedData = await refreshed.json();
+      if (!refreshed.ok) throw new Error(errorMessage(refreshedData, 'Unable to refresh grants.'));
+      setGrants(refreshedData.data?.grants || []);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to grant client access.'); }
+  }
+
+  async function revokeGrant(grant: ClientAccessGrant) {
+    if (!selected) return;
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/clients/${selected.id}/access-grants/${grant.id}`, {
+        method: 'DELETE', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ reason: 'Revoked by Agency Owner from the CRM workspace.' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to revoke client access.'));
+      setGrants((current) => current.map((item) => item.id === grant.id ? { ...item, status: 'revoked' } : item));
+      setNotice(ar ? 'تم إلغاء الصلاحية.' : 'Client access revoked.');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to revoke client access.'); }
   }
 
   async function linkContact(event: FormEvent<HTMLFormElement>) {
@@ -168,6 +220,22 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
         {contact.isPrimary && <span className="protected-pill">{ar ? 'رئيسي' : 'Primary'}</span>}
       </div>)}
       {selected.contacts.length === 0 && <small>{ar ? 'لا توجد جهات اتصال مرتبطة.' : 'No linked contacts.'}</small>}
+      {owner && <div className="crm-client-detail">
+        <h3>{ar ? 'صلاحيات الوصول إلى العميل' : 'Client access grants'}</h3>
+        <form className="intake-form crm-compact-form" onSubmit={createGrant}>
+          <label>{ar ? 'معرّف المستخدم' : 'User ID'}<input required value={grantUserId} onChange={(event) => setGrantUserId(event.target.value)} /></label>
+          <label>{ar ? 'نطاق الصلاحية' : 'Permission scope'}<select value={grantScope} onChange={(event) => setGrantScope(event.target.value)}>
+            {['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition'].map((scope) => <option key={scope} value={scope}>{scope}</option>)}
+          </select></label>
+          <label>{ar ? 'انتهاء الصلاحية (اختياري)' : 'Expiry (optional)'}<input type="datetime-local" value={grantExpiresAt} onChange={(event) => setGrantExpiresAt(event.target.value)} /></label>
+          <label>{ar ? 'سبب المنح' : 'Grant reason'}<input required maxLength={1000} value={grantReason} onChange={(event) => setGrantReason(event.target.value)} /></label>
+          <div className="intake-footer"><span>{ar ? 'المالك فقط يمنح أو يلغي الصلاحيات' : 'Only the Agency Owner may grant or revoke'}</span><button className="button outline" type="submit">{ar ? 'منح الصلاحية' : 'Grant access'}</button></div>
+        </form>
+        {grants.map((grant) => <div className="crm-contact-row" key={grant.id}>
+          <span><strong>{grant.scope}</strong><small>{grant.userId} · {grant.status}{grant.expiresAt ? ` · ${new Date(grant.expiresAt).toLocaleString()}` : ''}</small></span>
+          {grant.status === 'active' && <button className="button outline" type="button" onClick={() => void revokeGrant(grant)}>{ar ? 'إلغاء' : 'Revoke'}</button>}
+        </div>)}
+      </div>}
       <form className="intake-form crm-compact-form" onSubmit={linkContact}>
         <label>{ar ? 'معرّف جهة الاتصال' : 'Contact ID'}<input required value={contactId} onChange={(event) => setContactId(event.target.value)} /></label>
         <label>{ar ? 'المسمى في العلاقة' : 'Relationship title'}<input maxLength={120} value={relationshipTitle} onChange={(event) => setRelationshipTitle(event.target.value)} /></label>
