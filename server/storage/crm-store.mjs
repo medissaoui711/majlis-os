@@ -696,7 +696,7 @@ export function createCrmStore(getDatabase, persist) {
                 AND g.subject_user_id = ? AND g.status = 'active'
                 AND (g.starts_at IS NULL OR g.starts_at <= ?)
                 AND (g.expires_at IS NULL OR g.expires_at > ?)
-                AND g.scope_key IN ('client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition')
+                AND g.scope_key IN ('client.read','client.update_profile')
             )
             OR EXISTS (
               SELECT 1 FROM opportunities o
