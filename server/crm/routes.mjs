@@ -483,6 +483,13 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
     }
   });
 
+  router.get('/workspace/members/:userId/permission-grants', (req, res) => {
+    try {
+      const grants = crmStore.listWorkspacePermissionGrants({ actor: req.auth, userId: req.params.userId });
+      return res.set('Cache-Control', 'no-store').json({ data: { grants } });
+    } catch (error) { return sendError(res, error); }
+  });
+
   router.post('/workspace/members/:userId/permission-grants', requireCsrf, (req, res) => {
     const body = req.body;
     const permissions = new Set(['lead.convert','lead.read.all']);
