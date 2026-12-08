@@ -188,7 +188,7 @@ export function createCrmStore(getDatabase, persist) {
       if (actor.role !== 'agency_owner') {
         throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may create workspace members.');
       }
-      const allowedRoles = new Set(['chief_of_staff','sales','agency_operator','client_approver']);
+      const allowedRoles = new Set(['sales','agency_operator','client_approver','client_contributor']);
       const email = typeof payload.email === 'string' ? payload.email.trim() : '';
       const normalizedEmail = email.normalize('NFKC').toLowerCase();
       const displayName = typeof payload.displayName === 'string' ? payload.displayName.trim() : '';
