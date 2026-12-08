@@ -174,4 +174,50 @@ describe('CRM opportunity pipeline', () => {
       historyId: 'sales-opportunity-reopen-history', auditId: 'sales-opportunity-reopen-audit',
     })).toThrow(/Only the Agency Owner may reopen/);
   });
+  it('creates a standalone opportunity from a qualified visible Lead with idempotent replay and audit history', () => {
+    const lead = store.createLead({
+      actor: owner, payload: { companyName: 'Standalone Opportunity Studio', source: 'referral' },
+      idempotency: meta(ownerId,'agency_owner','standalone-opportunity-lead-001','/leads'),
+      ids: { leadId: 'standalone-opportunity-lead', contactId: 'standalone-opportunity-contact', leadContactId: 'standalone-opportunity-link', auditId: 'standalone-opportunity-lead-audit' },
+    });
+    const qualifying = store.transitionLead({
+      actor: owner, leadId: lead.body.data.lead.id, expectedVersion: 1, toStatus: 'qualifying',
+      reason: 'Qualification started.',
+      idempotency: meta(ownerId,'agency_owner','standalone-opportunity-qualifying','/leads/standalone-opportunity-lead/transitions','f'.repeat(64)),
+      auditId: 'standalone-opportunity-qualifying-audit',
+    });
+    store.transitionLead({
+      actor: owner, leadId: lead.body.data.lead.id, expectedVersion: qualifying.body.data.lead.version,
+      toStatus: 'qualified', qualificationOutcome: 'Need, fit and budget confirmed.',
+      reason: 'Lead is qualified.',
+      idempotency: meta(ownerId,'agency_owner','standalone-opportunity-qualified','/leads/standalone-opportunity-lead/transitions','e'.repeat(64)),
+      auditId: 'standalone-opportunity-qualified-audit',
+    });
+    const idempotency = meta(ownerId,'agency_owner','standalone-opportunity-create-001','/opportunities','9'.repeat(64));
+    const payload = {
+      leadId: lead.body.data.lead.id, name: 'Standalone SEO engagement',
+      stageKey: 'qualification', amountMinor: 250000, currency: 'USD',
+      expectedCloseDate: '2027-04-30', reason: 'Opportunity opened after qualification.',
+    };
+    const created = store.createOpportunity({
+      actor: owner, payload, idempotency,
+      ids: { opportunityId: 'standalone-opportunity-1', historyId: 'standalone-opportunity-history', auditId: 'standalone-opportunity-audit' },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body.data.opportunity).toMatchObject({
+      id: 'standalone-opportunity-1', leadId: lead.body.data.lead.id,
+      stageKey: 'qualification', amountMinor: 250000, currency: 'USD', version: 1,
+    });
+    const replay = store.createOpportunity({
+      actor: owner, payload, idempotency,
+      ids: { opportunityId: 'must-not-be-created', historyId: 'must-not-be-created-history', auditId: 'must-not-be-created-audit' },
+    });
+    expect(replay.replayed).toBe(true);
+    expect(replay.body.data.opportunity.id).toBe('standalone-opportunity-1');
+    expect(store.getOpportunity({ actor: owner, opportunityId: 'standalone-opportunity-1' }).history).toHaveLength(1);
+    expect(rows("SELECT action FROM audit_events WHERE entity_id = 'standalone-opportunity-1'")).toEqual([
+      { action: 'opportunity.created' },
+    ]);
+  });
+
 });
