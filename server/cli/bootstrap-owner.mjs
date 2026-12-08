@@ -7,6 +7,7 @@ import { createSecurityAnchor } from '../security/security-anchor.mjs';
 import { hashOpaqueToken, hashPassword, normalizeEmail } from '../security/auth.mjs';
 
 async function ask(prompt) {
+  const prompts = createInterface({ input: stdin, output: stdout });
   try { return await prompts.question(prompt); }
   finally { prompts.close(); }
 }
@@ -43,7 +44,6 @@ function readHidden(prompt) {
 
 async function main() {
   let store;
-  const prompts = createInterface({ input: stdin, output: stdout });
   try {
     if (!stdin.isTTY) throw new Error('Owner bootstrap requires an interactive local TTY.');
     store = await createReviewStore();
