@@ -423,11 +423,21 @@ export function createCrmStore(getDatabase, persist) {
     convertLead({ actor, leadId, payload, idempotency, ids }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
-        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+        const leadReadAll = actor.role === 'agency_owner' ? true : Boolean(queryOne(database, `
+          SELECT 1 FROM workspace_permission_grants
+          WHERE workspace_id = ? AND subject_user_id = ? AND permission_key = 'lead.read.all'
+            AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+        `, [actor.workspaceId, actor.actorId, idempotency.now]));
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !leadReadAll)) {
           throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
         }
+        const conversionGrant = actor.role === 'agency_owner' ? true : Boolean(queryOne(database, `
+          SELECT 1 FROM workspace_permission_grants
+          WHERE workspace_id = ? AND subject_user_id = ? AND permission_key = 'lead.convert'
+            AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+        `, [actor.workspaceId, actor.actorId, idempotency.now]));
         const canConvert = actor.role === 'agency_owner'
-          || (['sales','agency_operator'].includes(actor.role) && actor.permissions.includes('lead.convert'));
+          || (['sales','agency_operator'].includes(actor.role) && conversionGrant);
         if (!canConvert) throw crmError(403, 'LEAD_CONVERSION_FORBIDDEN', 'The actor does not have lead.convert permission.');
         if (lead.status !== 'qualified') throw crmError(422, 'LEAD_NOT_QUALIFIED', 'Only a qualified lead can be converted.');
         const normalizedName = payload.client.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
