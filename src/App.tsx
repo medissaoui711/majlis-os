@@ -95,7 +95,7 @@ function MainViewOutlet() {
     <section className="selected-member-card" aria-live="polite"><span>{t('activeCouncilMember')}</span><strong>{activeMember}</strong><small>{t('seat')} {current.members.indexOf(activeMember) + 1} {t('of')} {current.members.length}</small></section>
 
     <section className="panel intake-panel" aria-labelledby="intake-title">
-      <div className="panel-heading"><div><h2 id="intake-title">{t('newReview')}</h2><p>{t('intakeDescription')}</p></div><span className="protected-pill">{t('memoryOnly')}</span></div>
+      <div className="panel-heading"><div><h2 id="intake-title">{t('newReview')}</h2><p>{t('intakeDescription')}</p></div><span className="protected-pill">{t('storageLabel')}</span></div>
       <form className="intake-form" onSubmit={submitReview}>
         <label>{t('reviewTitle')}<input required minLength={3} maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} placeholder={t('reviewTitlePlaceholder')} /></label>
         <label>{t('reviewDescription')}<textarea required minLength={10} maxLength={2000} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder={t('reviewDescriptionPlaceholder')} /></label>
@@ -107,7 +107,7 @@ function MainViewOutlet() {
       {notice && <div className="notice" role="status">{notice}</div>}
     </section>
 
-    <section className="panel reviews-panel"><div className="panel-heading"><div><h2>{t('recentReviews')}</h2><p>{t('sessionMemoryNote')}</p></div><span className="protected-pill">{reviews.length}</span></div>
+    <section className="panel reviews-panel"><div className="panel-heading"><div><h2>{t('recentReviews')}</h2><p>{t('storageNote')}</p></div><span className="protected-pill">{reviews.length}</span></div>
       {reviews.length ? <div className="review-list">{reviews.map((review) => <article className="review-item" key={review.id}><div className="review-item-heading"><strong>{review.title}</strong><span className="review-status">{t('intakeStatus')}</span></div><p>{review.description}</p><small>{review.council === 'security' ? t('securityCouncil') : t('marketingCouncil')} · {new Date(review.createdAt).toLocaleString()}</small></article>)}</div> : <div className="reviews-empty">{t('noReviews')}</div>}
     </section>
 
