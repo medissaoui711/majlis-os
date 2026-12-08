@@ -92,6 +92,100 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
   const router = Router();
   router.use(createRequireAuth({ crmStore, securityAnchor }));
 
+  router.get('/activities', (req, res) => {
+    const filters = {};
+    for (const key of ['leadId','clientId','opportunityId','contactId','contextClientId']) {
+      if (req.query[key] !== undefined) filters[key] = String(req.query[key]);
+    }
+    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      return res.status(400).json({ error: { code: 'INVALID_LIMIT', message: 'Limit must be an integer from 1 to 100.' } });
+    }
+    try {
+      const activities = crmStore.listActivities({ actor: req.auth, ...filters, limit });
+      return res.set('Cache-Control', 'no-store').json({ data: { activities } });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/activities', requireCsrf, (req, res) => {
+    const body = req.body;
+    const types = new Set(['note','call','meeting','email_record','follow_up']);
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    let parentValid = false;
+    if (isPlainObject(body?.parent)) {
+      if (['lead','client','opportunity'].includes(body.parent.type)) {
+        parentValid = hasOnlyKeys(body.parent, new Set(['type','id'])) && typeof body.parent.id === 'string' && uuidPattern.test(body.parent.id);
+      } else if (body.parent.type === 'contact') {
+        parentValid = hasOnlyKeys(body.parent, new Set(['type','id','clientId']))
+          && typeof body.parent.id === 'string' && uuidPattern.test(body.parent.id)
+          && typeof body.parent.clientId === 'string' && uuidPattern.test(body.parent.clientId);
+      }
+    }
+    if (!hasOnlyKeys(body, new Set(['parent','type','summary','dueAt','reason'])) || !parentValid
+      || !types.has(body.type) || !validText(body.summary, 1, 4000)
+      || (body.dueAt !== undefined && !validUtcTimestamp(body.dueAt))
+      || (body.reason !== undefined && !validNullableText(body.reason, 1000))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The Activity payload is invalid.' } });
+    }
+    try {
+      const result = crmStore.createActivity({
+        actor: req.auth, parent: body.parent, type: body.type, summary: body.summary,
+        dueAt: body.dueAt ?? null, reason: body.reason ?? null,
+        idempotency: idempotencyMeta(req, '/activities'), activityId: randomUUID(), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.get('/activities/:activityId', (req, res) => {
+    const activity = crmStore.getActivity({ actor: req.auth, activityId: req.params.activityId });
+    if (!activity) return res.status(404).json({ error: { code: 'ACTIVITY_NOT_FOUND', message: 'Activity was not found.' } });
+    return res.set('Cache-Control', 'no-store').json({ data: { activity } });
+  });
+
+  router.patch('/activities/:activityId', requireCsrf, (req, res) => {
+    const body = req.body;
+    const version = expectedVersion(req);
+    const types = new Set(['note','call','meeting','email_record','follow_up']);
+    if (!version) return res.status(428).json({ error: { code: 'IF_MATCH_REQUIRED', message: 'A valid If-Match entity version is required.' } });
+    if (!hasOnlyKeys(body, new Set(['type','summary','dueAt'])) || Object.keys(body).length === 0
+      || (body.type !== undefined && !types.has(body.type))
+      || (body.summary !== undefined && !validText(body.summary, 1, 4000))
+      || (body.dueAt !== undefined && !validUtcTimestamp(body.dueAt))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The Activity update payload is invalid.' } });
+    }
+    try {
+      const result = crmStore.updateActivity({
+        actor: req.auth, activityId: req.params.activityId, expectedVersion: version,
+        changes: body, idempotency: idempotencyMeta(req, `/activities/${req.params.activityId}`), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/activities/:activityId/complete', requireCsrf, (req, res) => {
+    const body = req.body;
+    if (!hasOnlyKeys(body, new Set(['completed','reason'])) || body.completed !== true
+      || (body.reason !== undefined && !validNullableText(body.reason, 1000))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'Activity completion requires completed=true.' } });
+    }
+    try {
+      const result = crmStore.completeActivity({
+        actor: req.auth, activityId: req.params.activityId, reason: body.reason ?? null,
+        idempotency: idempotencyMeta(req, `/activities/${req.params.activityId}/complete`), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
   router.get('/contacts', (req, res) => {
     const search = req.query.q === undefined ? undefined : String(req.query.q);
     if (search !== undefined && search.length > 100) return res.status(400).json({ error: { code: 'INVALID_SEARCH', message: 'Contact search is limited to 100 characters.' } });
