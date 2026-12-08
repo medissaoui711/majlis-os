@@ -760,7 +760,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
         <div className="intake-footer"><span>{ar ? 'المالك فقط' : 'Agency Owner only'}</span><button className="button outline" type="submit">{ar ? 'إعادة التعيين' : 'Reassign'}</button></div>
       </form>}
       {selectedLead.contacts?.length > 0 && <div className="crm-client-detail"><h3>{ar ? 'جهات اتصال العميل المحتمل' : 'Lead contacts'}</h3>{selectedLead.contacts.map((contact) => <div className="crm-contact-row" key={contact.id}><strong>{contact.firstName} {contact.lastName}</strong><small>{contact.email || contact.phone || ''}</small></div>)}</div>}
-      {duplicateResult && <pre className="crm-duplicate-result">{JSON.stringify(duplicateResult, null, 2)}</pre>}
+      {duplicateResult !== null && <pre className="crm-duplicate-result">{JSON.stringify(duplicateResult, null, 2)}</pre>}
     </section>}
     </> : section === 'clients' ? <ClientWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
       : section === 'contacts' ? <ContactWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
