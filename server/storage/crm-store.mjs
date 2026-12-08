@@ -8,6 +8,18 @@ function queryOne(database, sql, parameters = []) {
   }
 }
 
+function queryAll(database, sql, parameters = []) {
+  const statement = database.prepare(sql);
+  try {
+    if (parameters.length) statement.bind(parameters);
+    const rows = [];
+    while (statement.step()) rows.push(statement.getAsObject());
+    return rows;
+  } finally {
+    statement.free();
+  }
+}
+
 function withTransaction(getDatabase, persist, operation) {
   const database = getDatabase();
   database.run('BEGIN IMMEDIATE');
@@ -46,6 +58,14 @@ export function createCrmStore(getDatabase, persist) {
         ORDER BY CASE WHEN wm.role = 'agency_owner' THEN 0 ELSE 1 END
         LIMIT 1
       `, [normalizedEmail]);
+    },
+
+    listWorkspacePermissions(workspaceId, userId, now) {
+      return queryAll(getDatabase(), `
+        SELECT permission_key FROM workspace_permission_grants
+        WHERE workspace_id = ? AND subject_user_id = ? AND status = 'active'
+          AND (expires_at IS NULL OR expires_at > ?)
+      `, [workspaceId, userId, now]).map((row) => row.permission_key);
     },
 
     getSessionByTokenHash(tokenHash) {
