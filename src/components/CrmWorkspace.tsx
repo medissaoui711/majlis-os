@@ -344,6 +344,17 @@ function OpportunityWorkspace({ csrfToken, locale, role }: { csrfToken: string; 
   const [amount, setAmount] = useState('');
   const [currency, setCurrency] = useState('USD');
   const [expectedCloseDate, setExpectedCloseDate] = useState('');
+  const [leadOptions, setLeadOptions] = useState<Lead[]>([]);
+  const [clientOptions, setClientOptions] = useState<Client[]>([]);
+  const [parentType, setParentType] = useState<'lead' | 'client'>('lead');
+  const [parentId, setParentId] = useState('');
+  const [newOpportunityName, setNewOpportunityName] = useState('');
+  const [initialStage, setInitialStage] = useState('qualification');
+  const [newAmount, setNewAmount] = useState('');
+  const [newCurrency, setNewCurrency] = useState('USD');
+  const [newExpectedCloseDate, setNewExpectedCloseDate] = useState('');
+  const [createReason, setCreateReason] = useState('');
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
@@ -360,7 +371,66 @@ function OpportunityWorkspace({ csrfToken, locale, role }: { csrfToken: string; 
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load opportunities.'); }
     finally { setLoading(false); }
   }
-  useEffect(() => { void load(); }, []);
+  async function loadParentOptions() {
+    try {
+      const [leadResponse, clientResponse] = await Promise.all([
+        fetch('/api/crm/leads?limit=100', { credentials: 'same-origin', cache: 'no-store' }),
+        fetch('/api/crm/clients?limit=100', { credentials: 'same-origin', cache: 'no-store' }),
+      ]);
+      const [leadData, clientData] = await Promise.all([leadResponse.json(), clientResponse.json()]);
+      if (!leadResponse.ok) throw new Error(errorMessage(leadData, 'Unable to load qualified Leads.'));
+      if (!clientResponse.ok) throw new Error(errorMessage(clientData, 'Unable to load Clients.'));
+      const qualifiedLeads = (leadData.data?.leads || []).filter((lead: Lead) => lead.status === 'qualified');
+      const visibleClients = owner ? (clientData.data?.clients || []) as Client[] : [];
+      setLeadOptions(qualifiedLeads);
+      setClientOptions(visibleClients);
+      if (qualifiedLeads.length) {
+        setParentType('lead');
+        setParentId(qualifiedLeads[0].id);
+      } else if (owner && visibleClients.length) {
+        setParentType('client');
+        setParentId(visibleClients[0].id);
+      } else setParentId('');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to load opportunity parents.');
+    }
+  }
+  useEffect(() => { void load(); void loadParentOptions(); }, []);
+
+  async function createOpportunity(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (creating || !parentId) return;
+    setCreating(true); setError(''); setNotice('');
+    const amountMinor = newAmount.trim() === '' ? null : Number(newAmount);
+    try {
+      const response = await fetch('/api/crm/opportunities', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          ...(parentType === 'lead' ? { leadId: parentId } : { clientId: parentId }),
+          name: newOpportunityName, stage: initialStage, reason: createReason,
+          amountMinor, currency: amountMinor === null ? null : newCurrency,
+          expectedCloseDate: newExpectedCloseDate || null,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to create opportunity.'));
+      const opportunityId = data.data.opportunity.id as string;
+      setNewOpportunityName(''); setNewAmount(''); setNewExpectedCloseDate(''); setCreateReason('');
+      setNotice(ar ? 'تم إنشاء الفرصة التجارية.' : 'Opportunity created.');
+      await load();
+      const detailResponse = await fetch(`/api/crm/opportunities/${opportunityId}`, { credentials: 'same-origin', cache: 'no-store' });
+      const detailData = await detailResponse.json();
+      if (!detailResponse.ok) throw new Error(errorMessage(detailData, 'Opportunity was created but could not be reloaded.'));
+      setSelected(detailData.data.opportunity);
+      setName(detailData.data.opportunity.name);
+      setAmount(detailData.data.opportunity.amountMinor === null ? '' : String(detailData.data.opportunity.amountMinor));
+      setCurrency(detailData.data.opportunity.currency || 'USD');
+      setExpectedCloseDate(detailData.data.opportunity.expectedCloseDate || '');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to create opportunity.');
+    } finally { setCreating(false); }
+  }
 
   async function selectOpportunity(opportunity: Opportunity) {
     setError('');
@@ -419,6 +489,27 @@ function OpportunityWorkspace({ csrfToken, locale, role }: { csrfToken: string; 
 
   return <section className="panel crm-entity-panel">
     <div className="panel-heading"><div><h2>{ar ? 'الفرص التجارية' : 'Opportunities'}</h2><p>{ar ? 'متابعة مراحل خط المبيعات والنتائج التجارية.' : 'Track sales pipeline stages and commercial outcomes.'}</p></div><span className="protected-pill">{opportunities.length}</span></div>
+    <form className="intake-form crm-compact-form" onSubmit={createOpportunity}>
+      <h3>{ar ? 'إنشاء فرصة جديدة' : 'Create an opportunity'}</h3>
+      <label>{ar ? 'نوع السجل المرتبط' : 'Related record'}<select value={parentType} onChange={(event) => {
+        const next = event.target.value as 'lead' | 'client';
+        setParentType(next);
+        setParentId(next === 'lead' ? (leadOptions[0]?.id || '') : (clientOptions[0]?.id || ''));
+      }}>
+        <option value="lead">{ar ? 'عميل محتمل مؤهل' : 'Qualified Lead'}</option>
+        {owner && <option value="client">{ar ? 'عميل حالي' : 'Existing Client'}</option>}
+      </select></label>
+      <label>{ar ? 'السجل' : 'Parent record'}<select required value={parentId} onChange={(event) => setParentId(event.target.value)}>
+        {(parentType === 'lead' ? leadOptions : clientOptions).map((item) => <option key={item.id} value={item.id}>{parentType === 'lead' ? (item as Lead).companyName : (item as Client).name}</option>)}
+      </select></label>
+      <label>{ar ? 'اسم الفرصة' : 'Opportunity name'}<input required maxLength={200} value={newOpportunityName} onChange={(event) => setNewOpportunityName(event.target.value)} /></label>
+      <label>{ar ? 'المرحلة الابتدائية' : 'Initial stage'}<select value={initialStage} onChange={(event) => setInitialStage(event.target.value)}><option value="qualification">qualification</option><option value="discovery">discovery</option></select></label>
+      <label>{ar ? 'القيمة بالوحدة الصغرى (اختياري)' : 'Amount in minor units (optional)'}<input type="number" min="0" step="1" value={newAmount} onChange={(event) => setNewAmount(event.target.value)} /></label>
+      <label>{ar ? 'العملة' : 'Currency'}<input maxLength={3} value={newCurrency} onChange={(event) => setNewCurrency(event.target.value.toUpperCase())} disabled={!newAmount.trim()} /></label>
+      <label>{ar ? 'تاريخ الإغلاق المتوقع' : 'Expected close date'}<input type="date" value={newExpectedCloseDate} onChange={(event) => setNewExpectedCloseDate(event.target.value)} /></label>
+      <label>{ar ? 'سبب إنشاء الفرصة' : 'Creation reason'}<input required maxLength={1000} value={createReason} onChange={(event) => setCreateReason(event.target.value)} /></label>
+      <div className="intake-footer"><span>{ar ? 'تُربط الفرصة بسجل مرئي ومؤهل.' : 'The opportunity is linked to an authorized parent record.'}</span><button className="button primary" type="submit" disabled={creating || !parentId}>{creating ? (ar ? 'جارٍ الإنشاء…' : 'Creating…') : (ar ? 'إنشاء الفرصة' : 'Create opportunity')}</button></div>
+    </form>
     {loading ? <div className="reviews-empty">{ar ? 'جارٍ التحميل…' : 'Loading…'}</div> : <div className="crm-entity-list">
       {opportunities.map((opportunity) => <button key={opportunity.id} className={selected?.id === opportunity.id ? 'crm-entity-item selected' : 'crm-entity-item'} onClick={() => void selectOpportunity(opportunity)}>
         <span><strong>{opportunity.name}</strong><small>{opportunity.clientName || opportunity.leadCompanyName || ''} · {opportunity.stageKey}</small></span>
