@@ -65,7 +65,7 @@ describe('review intake UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create review' }));
 
     expect((await screen.findByRole('status')).textContent).toContain('Review intake created.');
-    expect(screen.getByText('Review customer portal')).toBeTruthy();
+    expect(await screen.findByText('Review customer portal', { selector: 'strong' })).toBeTruthy();
 
     const request = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url) === '/api/review' && init?.method === 'POST');
     expect(request).toBeTruthy();
