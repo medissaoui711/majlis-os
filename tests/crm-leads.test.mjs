@@ -194,6 +194,9 @@ describe('CRM lead repository', () => {
       ids: { clientId: 'client-blocked', opportunityId: 'opp-blocked', stageHistoryId: 'history-blocked', auditLeadAuditId: 'audit-blocked-1', auditClientAuditId: 'audit-blocked-2', auditOpportunityAuditId: 'audit-blocked-3', outboxId: 'outbox-blocked' },
     })).toThrow(/lead.convert permission/);
 
+    run(`INSERT INTO workspace_permission_grants (
+      id,workspace_id,subject_user_id,permission_key,granted_by_user_id,status,created_at,reason
+    ) VALUES ('grant-convert',?,?,'lead.convert',?,'active','2026-01-01T00:00:00.000Z','ITRB-approved test grant')`, [workspaceId, salesId, ownerId]);
     const converted = store.convertLead({
       actor: { ...salesActor, permissions: ['lead.convert'] },
       leadId: 'lead-convert-1',
