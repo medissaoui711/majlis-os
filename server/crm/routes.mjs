@@ -622,7 +622,7 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
         || (opportunity.amountMinor !== undefined && opportunity.amountMinor !== null
           && (!Number.isSafeInteger(opportunity.amountMinor) || opportunity.amountMinor < 0))
         || (opportunity.currency !== undefined && opportunity.currency !== null
-          && (typeof opportunity.currency !== 'string' || !/^[A-Z]{3}$/.test(opportunity.currency)))
+          && (typeof opportunity.currency !== 'string' || !/^[A-Z]{3}$/.test(opportunity.currency) || !ISO_CURRENCY_CODES.has(opportunity.currency)))
         || (opportunity.amountMinor !== undefined && opportunity.amountMinor !== null && !opportunity.currency)
         || (opportunity.expectedCloseDate !== undefined && opportunity.expectedCloseDate !== null
           && (!validDate(opportunity.expectedCloseDate)))) {
