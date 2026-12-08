@@ -965,10 +965,14 @@ export function createCrmStore(getDatabase, persist) {
         if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may revoke client access.');
         const grant = queryOne(database, 'SELECT * FROM client_access_grants WHERE workspace_id = ? AND client_id = ? AND id = ?', [actor.workspaceId, clientId, grantId]);
         if (!grant) throw crmError(404, 'GRANT_NOT_FOUND', 'Client access grant was not found.');
-        if (grant.status === 'revoked') return { status: 200, body: { data: { grant: {
-          id: grant.id, clientId, userId: grant.subject_user_id, scope: grant.scope_key, status: grant.status,
-          revokedAt: grant.revoked_at, revokedByUserId: grant.revoked_by_user_id,
-        } } } };
+        if (grant.status !== 'active' || (grant.expires_at && Date.parse(grant.expires_at) <= Date.parse(idempotency.now))) {
+          if (grant.status === 'active') database.run("UPDATE client_access_grants SET status = 'expired' WHERE id = ?", [grantId]);
+          return { status: 200, body: { data: { grant: {
+            id: grant.id, clientId, userId: grant.subject_user_id, scope: grant.scope_key,
+            status: grant.status === 'active' ? 'expired' : grant.status,
+            revokedAt: grant.revoked_at, revokedByUserId: grant.revoked_by_user_id,
+          } } } };
+        }
         database.run(`
           UPDATE client_access_grants SET status = 'revoked',revoked_at = ?,revoked_by_user_id = ?,revocation_reason = ?
           WHERE workspace_id = ? AND client_id = ? AND id = ? AND status = 'active'
@@ -1033,9 +1037,13 @@ export function createCrmStore(getDatabase, persist) {
         if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may revoke workspace permissions.');
         const grant = queryOne(database, 'SELECT * FROM workspace_permission_grants WHERE workspace_id = ? AND subject_user_id = ? AND id = ?', [actor.workspaceId, userId, grantId]);
         if (!grant) throw crmError(404, 'GRANT_NOT_FOUND', 'Workspace permission grant was not found.');
-        if (grant.status === 'revoked') return { status: 200, body: { data: { grant: {
-          id: grant.id, userId, permission: grant.permission_key, status: grant.status, revokedAt: grant.revoked_at,
-        } } } };
+        if (grant.status !== 'active' || (grant.expires_at && Date.parse(grant.expires_at) <= Date.parse(idempotency.now))) {
+          if (grant.status === 'active') database.run("UPDATE workspace_permission_grants SET status = 'expired' WHERE id = ?", [grantId]);
+          return { status: 200, body: { data: { grant: {
+            id: grant.id, userId, permission: grant.permission_key,
+            status: grant.status === 'active' ? 'expired' : grant.status, revokedAt: grant.revoked_at,
+          } } } };
+        }
         database.run(`
           UPDATE workspace_permission_grants SET status = 'revoked',revoked_at = ?,revoked_by_user_id = ?
           WHERE workspace_id = ? AND subject_user_id = ? AND id = ? AND status = 'active'
