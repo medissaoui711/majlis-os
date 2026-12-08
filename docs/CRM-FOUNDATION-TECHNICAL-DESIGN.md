@@ -208,6 +208,7 @@ erDiagram
   AGENCY_WORKSPACES ||--o{ IDEMPOTENCY_RECORDS : scopes
   AGENCY_WORKSPACES ||--o{ OWNER_BOOTSTRAP_STATE : controls
   USERS ||--o{ AUTH_SESSIONS : owns
+  USERS ||--o{ OWNER_BOOTSTRAP_STATE : bootstraps
 ```
 
 ### 6.1 Table definitions and key constraints
@@ -217,7 +218,7 @@ erDiagram
 | `agency_workspaces` | `id`, `name`, `status`, timestamps | One active workspace for the current single-installation deployment; schema retains workspace key. |
 | `users` | `id`, `email`, `normalized_email`, `display_name`, `status`, timestamps | Unique normalized email; password/session fields only after authentication ADR. |
 | `workspace_memberships` | `workspace_id`, `user_id`, `role`, `status` | Unique workspace/user; role is allowlisted. Membership grants workspace membership only; it does not implicitly grant access to every client. |
-| `client_access_grants` | `id`, `workspace_id`, `client_id`, `subject_user_id`, `granted_by_user_id`, `scope_key`, `status`, `created_at`, `starts_at`, `expires_at`, `revoked_at`, `revoked_by_user_id`, `revocation_reason` | One row per subject/client/scope grant; composite FKs include workspace; scope allowlist; status `active/revoked/expired`; expiry and revocation enforced on every request; grant/revoke actor references users. No self-grant. |
+| `client_access_grants` | `id`, `workspace_id`, `client_id`, `subject_user_id`, `granted_by_user_id`, `scope_key`, `status`, `created_at`, `starts_at`, `expires_at`, `revoked_at`, `revoked_by_user_id`, `revocation_reason` | One row per subject/client/scope grant; composite FKs include workspace; scope allowlist; status `active/revoked/expired`; expiry and revocation enforced on every request; grant/revoke actor references users. Unique active tuple `(workspace_id, client_id, subject_user_id, scope_key)`; CHECK requires revoked metadata only for revoked rows. No self-grant. |
 | `auth_sessions` | `id`, `user_id`, `token_hash`, `created_at`, `expires_at`, `last_seen_at`, `revoked_at`, `rotated_from_session_id` | Store only a cryptographic hash of an opaque random token; index active sessions by user; revocation checked server-side. |
 | `owner_bootstrap_state` | `id`, `workspace_id`, `completed_at`, `completed_by_user_id`, `recovery_secret_hash`, `recovery_secret_used_at`, `recovery_secret_expires_at` | Singleton per installation/workspace; no reusable bootstrap credential; recovery secret stored hashed and single-use; state transition is transactional and irreversible through public API. |
 | `clients` | `id`, `workspace_id`, `name`, `normalized_name`, `website_host`, `status`, `created_by`, timestamps | Unique workspace/id; indexes on normalized name and website host; soft archive. |
@@ -227,7 +228,7 @@ erDiagram
 | `lead_contacts` | `workspace_id`, `lead_id`, `contact_id`, `relationship_type`, `is_primary` | Composite FKs; a contact can be linked to a lead and later a client. |
 | `opportunities` | `id`, `workspace_id`, `lead_id`, `client_id`, `name`, `stage_key`, `amount_minor`, `currency`, `expected_close_date`, `owner_user_id`, `closed_reason`, timestamps | Exactly one of lead_id/client_id may be set according to lifecycle; stage and amount validated. |
 | `opportunity_stage_history` | `id`, `workspace_id`, `opportunity_id`, `from_stage`, `to_stage`, `actor_user_id`, `reason`, `occurred_at` | Append-only; no UPDATE/DELETE in application repositories. |
-| `activities` | `id`, `workspace_id`, `lead_id`, `client_id`, `opportunity_id`, `type`, `summary`, `due_at`, `completed_at`, `created_by` | **Exactly one** of `lead_id`, `client_id`, `opportunity_id` is non-NULL, enforced by a SQL `CHECK` sum equal to 1; composite FK includes workspace; parent is immutable after creation in v1; visibility follows parent authorization. |
+| `activities` | `id`, `workspace_id`, `lead_id`, `client_id`, `opportunity_id`, `type`, `summary`, `due_at`, `completed_at`, `completed_by_user_id`, `created_by` | **Exactly one** of `lead_id`, `client_id`, `opportunity_id` is non-NULL, enforced by a SQL `CHECK` sum equal to 1; each nullable parent uses a composite FK with workspace; parent is immutable after creation in v1; visibility follows parent authorization. |
 | `audit_events` | `id`, `workspace_id`, `actor_user_id`, `actor_type`, `action`, `entity_type`, `entity_id`, `before_json`, `after_json`, `reason`, `correlation_id`, `occurred_at` | Append-only; redact credentials and unnecessary personal data; indexed by entity/time and actor/time. |
 | `idempotency_records` | `workspace_id`, `actor_user_id`, `operation`, `key`, `request_hash`, `response_json`, `created_at`, `expires_at` | Unique workspace/actor/operation/key. |
 | `outbox_events` | `id`, `workspace_id`, `event_type`, `aggregate_type`, `aggregate_id`, `payload_json`, `created_at`, `published_at` | Persisted in same transaction as domain change; delivery/retry is later implementation detail. |
@@ -366,6 +367,7 @@ Status mapping: 400 malformed input; 401 unauthenticated; 403 authenticated but 
 | POST | `/leads` | Create lead and optional primary contact |
 | GET | `/leads/{leadId}` | Read one authorized lead and linked contacts |
 | PATCH | `/leads/{leadId}` | Update allowlisted editable fields |
+| PATCH | `/leads/{leadId}/assignment` | Owner assigns lead to an active workspace member with reason |
 | POST | `/leads/{leadId}/transitions` | Change lead status with reason |
 | POST | `/leads/{leadId}/duplicate-check` | Return candidate matches, no automatic merge |
 | POST | `/leads/{leadId}/convert` | Atomic lead-to-client conversion |
@@ -414,7 +416,7 @@ Request (closed object; unknown properties rejected):
 }
 ```
 
-Normative contract: `ownerUserId` is **not a field** in `POST /leads` and is rejected as an unknown property (`additionalProperties: false`). The server sets `owner_user_id` to the authenticated actor by default. Reassignment is a separate `PATCH /leads/{leadId}/assignment` operation, owner-only in v1, with required `assigneeUserId` referencing an active workspace member and a non-empty reason; the server records the actor separately from the assignee. The client may never set `created_by`, `workspaceId`, `actorId`, role, audit fields, or owner identity in a create payload.
+Normative contract: `ownerUserId` is **not a field** in `POST /leads` and is rejected as an unknown property (`additionalProperties: false`). The server sets `owner_user_id` to the authenticated actor by default. Reassignment is a separate `PATCH /leads/{leadId}/assignment` operation, owner-only in v1, with a closed request object containing required `assigneeUserId` (UUID of an active member in the same workspace) and `reason` (1–1,000 characters); the server records the acting owner separately from the assignee and appends an assignment audit event. The client may never set `created_by`, `workspaceId`, `actorId`, role, audit fields, or owner identity in a create payload.
 
 `POST /leads` field contract: `companyName` required string length 1–200; `source` required enum (`website`, `referral`, `social`, `event`, `outbound`, `other`); `needSummary` optional nullable string max 4,000; `primaryContact` optional object with required `firstName` (1–100), optional `lastName` (0–100), optional nullable valid `email` (max 254), optional nullable raw `phone` (max 50), and optional nullable `jobTitle` (max 120). Empty strings are rejected after trimming; server normalization is authoritative. Unknown properties are rejected.
 
@@ -505,7 +507,9 @@ Personal data collection must be purpose-limited to lead qualification and clien
 
 The current store loads the database file into sql.js memory, applies migrations, and persists exported bytes through a temporary file, fsync, and rename. It also uses a process lock and enables foreign keys. CRM design must preserve these behaviors and test their interaction with the larger database.
 
-The current review store retains at most 200 review rows and prunes linked idempotency rows through cascading deletion. CRM records, audit events, conversion idempotency, and stage history must not inherit that retention policy. CRM retention requires a separate policy and must never silently prune business history.
+The current review store retains at most 200 review rows and prunes linked idempotency rows through cascading deletion. CRM records, audit events, conversion idempotency, client grants, and stage history must not inherit that retention policy. CRM retention requires a separate policy and must never silently prune business history.
+
+Grant integrity indexes/constraints required at implementation: composite foreign keys `(workspace_id, client_id)` to clients and `(workspace_id, subject_user_id)` to active workspace membership (or an equivalent trigger/transactional membership check if SQLite cannot express the intended membership predicate); foreign keys for grant/revoke actors; `CHECK(scope_key IN (...))`; `CHECK(status IN ('active','revoked','expired'))`; and a partial unique index preventing duplicate active grants for the same workspace/client/subject/scope. Membership suspension must deny all grants immediately without deleting their audit history.
 
 ### 10.3 SQLite-specific safeguards
 
@@ -580,6 +584,9 @@ These are required tests for a later implementation; none is claimed as run. The
 | CRM-A41 | Activity references a parent in another workspace | Composite FK/repository authorization rejects insert |
 | CRM-A42 | Activity parent is changed through PATCH | 400/422; parent remains unchanged |
 | CRM-A43 | Activity read after parent grant revoked | 404/403 according to non-enumeration policy; no activity data disclosed |
+| CRM-A44 | Bootstrap CLI receives password in argv/env or is run remotely | CLI rejects unsafe invocation; no secret is logged or persisted in plaintext |
+| CRM-A45 | Recovery CLI runs without exclusive lock or verified backup | Recovery aborts before credential/session mutation |
+| CRM-A46 | Owner recovery succeeds then old recovery secret is reused | Second recovery is denied; no credential/session changes |
 
 ### 12.1 Required evidence bundle
 
@@ -659,6 +666,7 @@ Please independently review:
 11. First-owner bootstrap and offline recovery threat model.
 12. Definitive actor/assignee and Idempotency-Key API semantics.
 13. Exactly-one-parent Activity invariant and API contract.
+14. Grant indexes, membership-suspension behavior, and owner bootstrap/recovery acceptance tests.
 
 **Requested decision:** APPROVE / APPROVE WITH CONDITIONS / CHANGES REQUESTED.
 
