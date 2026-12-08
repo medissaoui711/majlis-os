@@ -160,7 +160,7 @@ describe('CRM lead repository', () => {
     const create = (leadId, key, auditId, email) => store.createLead({
       actor: salesActor,
       payload: { companyName: leadId, source: 'referral', primaryContact: { firstName: 'Contact', email } },
-      idempotency: meta(key, '/leads', leadId.padEnd(64, '0').slice(0, 64)),
+      idempotency: meta(key, '/leads', leadId.endsWith('1') ? '1'.repeat(64) : '2'.repeat(64)),
       ids: { leadId, contactId: `contact-${leadId}`, leadContactId: `link-${leadId}`, auditId },
     });
     create('lead-dup-1', 'lead-create-00000005', 'audit-0010', 'shared@example.test');
