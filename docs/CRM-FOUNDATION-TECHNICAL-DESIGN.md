@@ -228,8 +228,8 @@ erDiagram
 | `workspace_memberships` | `workspace_id`, `user_id`, `role`, `status` | Unique workspace/user; role is allowlisted. Membership grants workspace membership only; it does not implicitly grant access to every client. |
 | `client_access_grants` | `id`, `workspace_id`, `client_id`, `subject_user_id`, `granted_by_user_id`, `scope_key`, `status`, `created_at`, `starts_at`, `expires_at`, `revoked_at`, `revoked_by_user_id`, `revocation_reason` | One row per subject/client/scope grant; composite FKs include workspace; scope allowlist; status `active/revoked/expired`; expiry and revocation enforced on every request; grant/revoke actor references users. Unique active tuple `(workspace_id, client_id, subject_user_id, scope_key)`; CHECK requires revoked metadata only for revoked rows. No self-grant. |
 | `workspace_permission_grants` | `id`, `workspace_id`, `subject_user_id`, `permission_key`, `granted_by_user_id`, `status`, `created_at`, `expires_at`, `revoked_at`, `revoked_by_user_id`, `reason` | One row per workspace/user/permission; v1 allowlist includes `lead.convert` and `lead.read.all`; only `agency_owner` may grant/revoke; unique active tuple; membership and expiry checked on every request. This table does not grant client access or owner authority. |
-| `auth_sessions` | `id`, `user_id`, `token_hash`, `created_at`, `expires_at`, `last_seen_at`, `revoked_at`, `rotated_from_session_id` | Store only a cryptographic hash of an opaque random token; index active sessions by user; revocation checked server-side. |
-| `owner_bootstrap_state` | `id`, `workspace_id`, `completed_at`, `completed_by_user_id`, `recovery_secret_hash`, `recovery_secret_used_at`, `recovery_secret_expires_at` | Singleton per installation/workspace; no reusable bootstrap credential; recovery secret stored hashed and single-use; state transition is transactional and irreversible through public API. |
+| `auth_sessions` | `id`, `user_id`, `token_hash`, `security_generation`, `created_at`, `expires_at`, `last_seen_at`, `revoked_at`, `rotated_from_session_id`, `version` | Store only a cryptographic hash of an opaque random token; session is valid only when its generation equals the external security anchor; index active sessions by user/generation; revocation checked server-side. |
+| `owner_bootstrap_state` | `id`, `workspace_id`, `completed_at`, `completed_by_user_id`, `recovery_secret_hash`, `recovery_secret_generation`, `recovery_secret_used_at`, `recovery_secret_expires_at`, `security_generation_mirror`, `last_recovery_operation_id` | Singleton per installation/workspace; secret hash is single-use and generation-bound; DB generation is only a mirror of the external anchor and cannot override it. |
 | `clients` | `id`, `workspace_id`, `name`, `normalized_name`, `website_host`, `status`, `created_by`, timestamps | Unique workspace/id; indexes on normalized name and website host; soft archive. |
 | `contacts` | `id`, `workspace_id`, `first_name`, `last_name`, `email`, `normalized_email`, `phone`, `normalized_phone`, timestamps | Unique workspace/normalized_email where non-null; no cross-workspace references. |
 | `client_contacts` | `id`, `workspace_id`, `client_id`, `contact_id`, `relationship_title`, `is_primary`, `is_billing_contact`, `valid_from`, `valid_to`, `created_at`, `ended_at`, `ended_by_user_id` | Composite FKs to client and contact; half-open validity interval [valid_from, valid_to); valid_to NULL means current/open-ended; v1 forbids future valid_from; partial unique indexes prevent duplicate current pair and multiple current primary contacts; overlap triggers plus BEGIN IMMEDIATE serialize interval changes. |
@@ -239,7 +239,7 @@ erDiagram
 | `opportunity_stage_history` | `id`, `workspace_id`, `opportunity_id`, `from_stage`, `to_stage`, `actor_user_id`, `reason`, `occurred_at` | Append-only; no UPDATE/DELETE in application repositories. |
 | `activities` | `id`, `workspace_id`, `lead_id`, `client_id`, `contact_id`, `opportunity_id`, `type`, `summary`, `due_at`, `completed_at`, `completed_by_user_id`, `created_by` | **Exactly one** of `lead_id`, `client_id`, `contact_id`, `opportunity_id` is non-NULL, enforced by a four-column SQL CHECK; every parent uses a composite workspace FK; contact activity additionally requires an active client_contacts relationship in the same workspace; parent is immutable after creation in v1. |
 | `audit_events` | `id`, `workspace_id`, `actor_user_id`, `actor_type`, `action`, `entity_type`, `entity_id`, `before_json`, `after_json`, `reason`, `correlation_id`, `occurred_at` | Append-only; redact credentials and unnecessary personal data; indexed by entity/time and actor/time. |
-| `idempotency_records` | `workspace_id`, `actor_user_id`, `operation`, `key`, `request_hash`, `response_json`, `created_at`, `expires_at` | Unique workspace/actor/operation/key. |
+| `idempotency_records` | `workspace_id`, `actor_user_id`, `http_method`, `normalized_route`, `key`, `request_hash`, `operation_state`, `response_status`, `response_json`, `created_at`, `expires_at` | Unique workspace/actor/method/normalized-route/key; stores canonical request hash and replayable response; transactionally reserved/finalized with the domain mutation. |
 | `outbox_events` | `id`, `workspace_id`, `event_type`, `aggregate_type`, `aggregate_id`, `payload_json`, `created_at`, `published_at` | Persisted in same transaction as domain change; delivery/retry is later implementation detail. |
 
 All client-owned tables include `workspace_id`. Repository queries must constrain workspace and authorized client scope. Composite foreign keys should include `workspace_id` to prevent cross-workspace references even if application code is defective.
@@ -292,7 +292,7 @@ For mutable Contact and relationship rows, PATCH requires an If-Match entity ver
 
 `client_access_grants` is the authoritative persisted source for client-level authorization. `allowedClientIds` is a derived, request-scoped result—not a stored or caller-supplied authority. Every grant row is evaluated for matching workspace, subject user, client, scope, `status='active'`, `starts_at <= now` (or NULL), and `expires_at > now` (or NULL). Revoked/expired rows never authorize. No positive authorization cache may outlive a request; if a later implementation introduces caching, grant mutations must increment a workspace/user authorization version and invalidate all affected sessions/caches before the mutation is considered committed. Cross-workspace grants are rejected by composite foreign keys.
 
-### 6.2 Relationship cardinality
+### 6.3 Relationship cardinality
 
 - Workspace 1:N users through memberships; user N:M workspaces in the schema, even though first deployment uses one.
 - Workspace 1:N clients, leads, contacts, opportunities, and audit events.
@@ -300,7 +300,7 @@ For mutable Contact and relationship rows, PATCH requires an If-Match entity ver
 - Lead N:M contacts through `lead_contacts`.
 - Lead 1:N opportunities before conversion; after conversion, opportunities may be re-parented to the resulting client only through an audited conversion transaction.
 - Opportunity 1:N immutable stage history.
-- Activity belongs to exactly one primary CRM aggregate (lead, client, or opportunity).
+- Activity belongs to exactly one primary CRM aggregate (lead, client, contact, or opportunity). A Contact parent is valid only while it has at least one active same-workspace client relationship.
 
 
 ## 7. Authentication and server-side authorization
@@ -464,6 +464,8 @@ Status mapping: 400 malformed input; 401 unauthenticated; 403 authenticated but 
 | POST | `/contacts` | Create contact |
 | PATCH | `/contacts/{contactId}` | Update contact |
 | POST | `/clients/{clientId}/contacts` | Link an existing/new contact to a client |
+| POST | `/leads/{leadId}/contacts` | Link an existing contact to a lead |
+| DELETE | `/leads/{leadId}/contacts/{contactId}` | End a lead/contact relationship without deleting either record |
 | GET | `/clients/{clientId}/access-grants` | Owner lists grants for this client |
 | POST | `/workspace/members/{userId}/permission-grants` | Owner grants allowlisted workspace permissions, including lead.convert |
 | DELETE | `/workspace/members/{userId}/permission-grants/{grantId}` | Owner revokes one workspace permission grant |
@@ -476,7 +478,7 @@ Status mapping: 400 malformed input; 401 unauthenticated; 403 authenticated but 
 | PATCH | `/opportunities/{opportunityId}` | Update non-stage fields |
 | POST | `/opportunities/{opportunityId}/transitions` | Change stage with reason and preconditions |
 | GET | `/activities` | List activities only within authorized parent scope |
-| POST | `/activities` | Create activity against exactly one lead, client, or opportunity |
+| POST | `/activities` | Create activity against exactly one lead, client, contact, or opportunity |
 | GET | `/activities/{activityId}` | Read activity if its sole parent is authorized |
 | PATCH | `/activities/{activityId}` | Update summary/type/due date; parent cannot be changed |
 | POST | `/activities/{activityId}/complete` | Complete activity with actor/time recorded |
@@ -696,6 +698,35 @@ Grant integrity indexes/constraints required at implementation: composite foreig
 ### 10.3 SQLite-specific safeguards
 
 - Enable and verify `PRAGMA foreign_keys = ON` for every database connection.
+
+- Enforce the following partial unique grant indexes and scope/status checks in the migration:
+
+~~~sql
+CREATE UNIQUE INDEX ux_client_access_grant_active
+ON client_access_grants(workspace_id, client_id, subject_user_id, scope_key)
+WHERE status = 'active';
+
+CREATE UNIQUE INDEX ux_workspace_permission_grant_active
+ON workspace_permission_grants(workspace_id, subject_user_id, permission_key)
+WHERE status = 'active';
+
+CHECK (scope_key IN ('client.read','client.update_profile','contact.read','contact.link',
+                     'activity.read','activity.create','activity.update_own',
+                     'opportunity.read','opportunity.propose_transition'));
+
+CHECK (permission_key IN ('lead.convert','lead.read.all'));
+CHECK (status IN ('active','revoked','expired'));
+CHECK (expires_at IS NULL OR expires_at > created_at);
+CHECK (valid_to IS NULL OR valid_to > valid_from);
+CHECK (is_primary IN (0,1) AND is_billing_contact IN (0,1));
+CHECK ((lead_id IS NOT NULL) + (client_id IS NOT NULL) +
+       (contact_id IS NOT NULL) + (opportunity_id IS NOT NULL) = 1);
+CHECK ((lead_id IS NOT NULL) + (client_id IS NOT NULL) = 1); -- opportunities
+~~~
+
+The migration must also define BEFORE INSERT and BEFORE UPDATE overlap triggers for client_contacts. The trigger's conflict query is scoped to identical workspace_id/client_id/contact_id and uses: existing.valid_to IS NULL OR NEW.valid_from < existing.valid_to, AND NEW.valid_to IS NULL OR existing.valid_from < NEW.valid_to. It excludes OLD.id on UPDATE. A second trigger/query applies the same overlap predicate to rows where both OLD/NEW and existing rows are is_primary=1 for the same workspace/client. Trigger failures use stable application error mapping; SQLite text is not exposed to clients.
+
+
 - Use explicit transactions for conversion, stage transitions, and multi-row relationship changes.
 - Use indexes for every workspace/client-scoped list and foreign-key lookup.
 - Keep write transactions short; do not perform network calls inside them.
