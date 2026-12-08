@@ -236,6 +236,7 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
           {grant.status === 'active' && <button className="button outline" type="button" onClick={() => void revokeGrant(grant)}>{ar ? 'إلغاء' : 'Revoke'}</button>}
         </div>)}
       </div>}
+      <ActivityPanel parent={{ type: 'client', id: selected.id }} csrfToken={csrfToken} locale={locale} />
       <form className="intake-form crm-compact-form" onSubmit={linkContact}>
         <label>{ar ? 'معرّف جهة الاتصال' : 'Contact ID'}<input required value={contactId} onChange={(event) => setContactId(event.target.value)} /></label>
         <label>{ar ? 'المسمى في العلاقة' : 'Relationship title'}<input maxLength={120} value={relationshipTitle} onChange={(event) => setRelationshipTitle(event.target.value)} /></label>
@@ -426,6 +427,7 @@ function OpportunityWorkspace({ csrfToken, locale, role }: { csrfToken: string; 
         <div className="intake-footer"><span>{toStage === 'won' && !owner ? (ar ? 'اعتماد المالك مطلوب للفوز' : 'Owner confirmation required to mark won') : ar ? 'يُسجل كل انتقال في سجل التدقيق' : 'Every transition is audited'}</span><button className="button primary" type="submit">{ar ? 'تحديث المرحلة' : 'Change stage'}</button></div>
       </form>
       <h4>{ar ? 'سجل المراحل' : 'Stage history'}</h4>
+      <ActivityPanel parent={{ type: 'opportunity', id: selected.id }} csrfToken={csrfToken} locale={locale} />
       {selected.history.map((entry) => <div className="crm-contact-row" key={entry.id}>
         <span><strong>{entry.fromStage || 'Created'} → {entry.toStage}</strong><small>{entry.reason}</small></span><small>{new Date(entry.occurredAt).toLocaleDateString()}</small>
       </div>)}
@@ -842,6 +844,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
         <div className="intake-footer"><span>{ar ? 'المالك فقط' : 'Agency Owner only'}</span><button className="button outline" type="submit">{ar ? 'إعادة التعيين' : 'Reassign'}</button></div>
       </form>}
       {selectedLead.contacts?.length > 0 && <div className="crm-client-detail"><h3>{ar ? 'جهات اتصال العميل المحتمل' : 'Lead contacts'}</h3>{selectedLead.contacts.map((contact) => <div className="crm-contact-row" key={contact.id}><strong>{contact.firstName} {contact.lastName}</strong><small>{contact.email || contact.phone || ''}</small></div>)}</div>}
+      <ActivityPanel parent={{ type: 'lead', id: selectedLead.id }} csrfToken={csrfToken} locale={locale} />
       {duplicateResult !== null && <pre className="crm-duplicate-result">{JSON.stringify(duplicateResult, null, 2)}</pre>}
     </section>}
     </> : section === 'clients' ? <ClientWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
