@@ -105,12 +105,13 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
   router.use(createRequireAuth({ crmStore, securityAnchor }));
 
   router.get('/audit-events', (req, res) => {
+    const allowedEntityTypes = new Set(['lead','client','contact','opportunity','activity','workspace_permission_grant','client_access_grant']);
     const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
     const entityType = req.query.entityType === undefined ? undefined : String(req.query.entityType);
     const entityId = req.query.entityId === undefined ? undefined : String(req.query.entityId);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
-      || (entityType !== undefined && (entityType.length < 1 || entityType.length > 80))
-      || (entityId !== undefined && (entityId.length < 1 || entityId.length > 80))) {
+      || (entityType !== undefined && !allowedEntityTypes.has(entityType))
+      || (entityId !== undefined && (entityId.length < 1 || entityId.length > 128))) {
       return res.status(400).json({ error: { code: 'INVALID_FILTER', message: 'Audit filters are invalid.' } });
     }
     try {
@@ -154,41 +155,6 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
         ids: { opportunityId: randomUUID(), historyId: randomUUID(), auditId: randomUUID() },
       });
       return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
-    } catch (error) { return sendError(res, error); }
-  });
-
-  router.post('/opportunities', requireCsrf, (req, res) => {
-    const body = req.body;
-    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-    if (!hasOnlyKeys(body, new Set(['leadId','name','stage','reason']))
-      || typeof body.leadId !== 'string' || !uuidPattern.test(body.leadId)
-      || !validText(body.name, 1, 200) || body.stage !== 'discovery'
-      || !validText(body.reason, 1, 1000)) {
-      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'A qualified Lead, name, discovery stage and reason are required.' } });
-    }
-    try {
-      const result = crmStore.createOpportunityFromLead({
-        actor: req.auth, leadId: body.leadId, name: body.name.trim(), reason: body.reason.trim(),
-        idempotency: idempotencyMeta(req, '/opportunities'), opportunityId: randomUUID(),
-        historyId: randomUUID(), auditId: randomUUID(), outboxId: randomUUID(),
-      });
-      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
-    } catch (error) { return sendError(res, error); }
-  });
-
-  router.get('/audit-events', (req, res) => {
-    const entityType = req.query.entityType === undefined ? undefined : String(req.query.entityType);
-    const entityId = req.query.entityId === undefined ? undefined : String(req.query.entityId);
-    const allowedEntityTypes = new Set(['lead','client','contact','opportunity','activity','workspace_permission_grant','client_access_grant']);
-    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
-    if ((entityType !== undefined && !allowedEntityTypes.has(entityType))
-      || (entityId !== undefined && entityId.length > 128)
-      || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
-      return res.status(400).json({ error: { code: 'INVALID_FILTER', message: 'Audit event filters are invalid.' } });
-    }
-    try {
-      const events = crmStore.listAuditEvents({ actor: req.auth, entityType, entityId, limit });
-      return res.set('Cache-Control', 'no-store').json({ data: { events } });
     } catch (error) { return sendError(res, error); }
   });
 
