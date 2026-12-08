@@ -1,11 +1,13 @@
 # CRM Foundation — Technical Design
 
 **Document ID:** MAJLIS-CRM-TD-001  
-**Version:** 0.2.0  
-**Status:** DRAFT — revised after ITRB CHANGES_REQUESTED review  
+**Version:** 0.3.0  
+**Status:** DRAFT — V0.3.0 remediation submission; pending independent ITRB review  
 **Baseline:** `main` at the time of inspection; Agency Operating Model V1.0  
 **Scope authorization:** Planning and architectural design only  
 **Implementation authorization:** NOT GRANTED
+**Remediation task:** MAJLIS-CRM-ITRB-REMEDIATION-002
+**Design review baseline:** V0.2.0 at `5f849338be5ea49acfe34e8891cd47b46b4196b6`
 
 ## 1. Executive decision
 
@@ -102,8 +104,9 @@ Rules:
 
 Conversion is one atomic server-side operation:
 
-1. Authenticate the actor and resolve workspace/client scope.
-2. Load and lock the lead within the authorized workspace.
+1. Authenticate the actor and resolve the trusted workspace membership and current authorization version.
+2. Require `lead.convert`; an `agency_owner` has it intrinsically, while a `sales` member requires an active owner-issued workspace permission grant. Also require the actor to own/be assigned the lead, or hold `lead.read.all` for that workspace. Client access grants never imply lead visibility or conversion authority.
+3. Load and lock the lead within the authorized workspace and verify the same lead-scope rule again inside the write transaction.
 3. Confirm lead status is `qualified` and it is not already converted.
 4. Run duplicate candidate checks against active clients and contacts.
 5. Require explicit resolution for any high-confidence existing-client match; never silently create a second client or silently merge records.
@@ -190,6 +193,10 @@ erDiagram
   USERS ||--o{ CLIENT_ACCESS_GRANTS : receives
   USERS ||--o{ CLIENT_ACCESS_GRANTS : grants
   USERS ||--o{ CLIENT_ACCESS_GRANTS : revokes
+  AGENCY_WORKSPACES ||--o{ WORKSPACE_PERMISSION_GRANTS : scopes
+  USERS ||--o{ WORKSPACE_PERMISSION_GRANTS : receives
+  USERS ||--o{ WORKSPACE_PERMISSION_GRANTS : grants
+  USERS ||--o{ WORKSPACE_PERMISSION_GRANTS : revokes
   AGENCY_WORKSPACES ||--o{ CLIENTS : owns
   AGENCY_WORKSPACES ||--o{ LEADS : owns
   AGENCY_WORKSPACES ||--o{ CONTACTS : owns
@@ -203,6 +210,7 @@ erDiagram
   OPPORTUNITIES ||--o{ ACTIVITIES : tracks
   LEADS ||--o{ ACTIVITIES : tracks
   CLIENTS ||--o{ ACTIVITIES : tracks
+  CONTACTS ||--o{ ACTIVITIES : tracks
   USERS ||--o{ AUDIT_EVENTS : acts
   AGENCY_WORKSPACES ||--o{ AUDIT_EVENTS : scopes
   AGENCY_WORKSPACES ||--o{ IDEMPOTENCY_RECORDS : scopes
@@ -219,21 +227,68 @@ erDiagram
 | `users` | `id`, `email`, `normalized_email`, `display_name`, `status`, timestamps | Unique normalized email; password/session fields only after authentication ADR. |
 | `workspace_memberships` | `workspace_id`, `user_id`, `role`, `status` | Unique workspace/user; role is allowlisted. Membership grants workspace membership only; it does not implicitly grant access to every client. |
 | `client_access_grants` | `id`, `workspace_id`, `client_id`, `subject_user_id`, `granted_by_user_id`, `scope_key`, `status`, `created_at`, `starts_at`, `expires_at`, `revoked_at`, `revoked_by_user_id`, `revocation_reason` | One row per subject/client/scope grant; composite FKs include workspace; scope allowlist; status `active/revoked/expired`; expiry and revocation enforced on every request; grant/revoke actor references users. Unique active tuple `(workspace_id, client_id, subject_user_id, scope_key)`; CHECK requires revoked metadata only for revoked rows. No self-grant. |
+| `workspace_permission_grants` | `id`, `workspace_id`, `subject_user_id`, `permission_key`, `granted_by_user_id`, `status`, `created_at`, `expires_at`, `revoked_at`, `revoked_by_user_id`, `reason` | One row per workspace/user/permission; v1 allowlist includes `lead.convert` and `lead.read.all`; only `agency_owner` may grant/revoke; unique active tuple; membership and expiry checked on every request. This table does not grant client access or owner authority. |
 | `auth_sessions` | `id`, `user_id`, `token_hash`, `created_at`, `expires_at`, `last_seen_at`, `revoked_at`, `rotated_from_session_id` | Store only a cryptographic hash of an opaque random token; index active sessions by user; revocation checked server-side. |
 | `owner_bootstrap_state` | `id`, `workspace_id`, `completed_at`, `completed_by_user_id`, `recovery_secret_hash`, `recovery_secret_used_at`, `recovery_secret_expires_at` | Singleton per installation/workspace; no reusable bootstrap credential; recovery secret stored hashed and single-use; state transition is transactional and irreversible through public API. |
 | `clients` | `id`, `workspace_id`, `name`, `normalized_name`, `website_host`, `status`, `created_by`, timestamps | Unique workspace/id; indexes on normalized name and website host; soft archive. |
 | `contacts` | `id`, `workspace_id`, `first_name`, `last_name`, `email`, `normalized_email`, `phone`, `normalized_phone`, timestamps | Unique workspace/normalized_email where non-null; no cross-workspace references. |
-| `client_contacts` | `workspace_id`, `client_id`, `contact_id`, `relationship_title`, `is_primary`, `is_billing_contact`, `valid_from`, `valid_to` | Composite FK to client and contact; unique active client/contact relationship; at most one active primary contact per client. |
+| `client_contacts` | `id`, `workspace_id`, `client_id`, `contact_id`, `relationship_title`, `is_primary`, `is_billing_contact`, `valid_from`, `valid_to`, `created_at`, `ended_at`, `ended_by_user_id` | Composite FKs to client and contact; half-open validity interval [valid_from, valid_to); valid_to NULL means current/open-ended; v1 forbids future valid_from; partial unique indexes prevent duplicate current pair and multiple current primary contacts; overlap triggers plus BEGIN IMMEDIATE serialize interval changes. |
 | `leads` | `id`, `workspace_id`, `company_name`, `normalized_company_name`, `source`, `status`, `owner_user_id`, `need_summary`, `next_follow_up_at`, conversion fields, timestamps | Status CHECK; workspace-scoped indexes; converted client FK nullable until conversion. |
 | `lead_contacts` | `workspace_id`, `lead_id`, `contact_id`, `relationship_type`, `is_primary` | Composite FKs; a contact can be linked to a lead and later a client. |
 | `opportunities` | `id`, `workspace_id`, `lead_id`, `client_id`, `name`, `stage_key`, `amount_minor`, `currency`, `expected_close_date`, `owner_user_id`, `closed_reason`, timestamps | Exactly one of lead_id/client_id may be set according to lifecycle; stage and amount validated. |
 | `opportunity_stage_history` | `id`, `workspace_id`, `opportunity_id`, `from_stage`, `to_stage`, `actor_user_id`, `reason`, `occurred_at` | Append-only; no UPDATE/DELETE in application repositories. |
-| `activities` | `id`, `workspace_id`, `lead_id`, `client_id`, `opportunity_id`, `type`, `summary`, `due_at`, `completed_at`, `completed_by_user_id`, `created_by` | **Exactly one** of `lead_id`, `client_id`, `opportunity_id` is non-NULL, enforced by a SQL `CHECK` sum equal to 1; each nullable parent uses a composite FK with workspace; parent is immutable after creation in v1; visibility follows parent authorization. |
+| `activities` | `id`, `workspace_id`, `lead_id`, `client_id`, `contact_id`, `opportunity_id`, `type`, `summary`, `due_at`, `completed_at`, `completed_by_user_id`, `created_by` | **Exactly one** of `lead_id`, `client_id`, `contact_id`, `opportunity_id` is non-NULL, enforced by a four-column SQL CHECK; every parent uses a composite workspace FK; contact activity additionally requires an active client_contacts relationship in the same workspace; parent is immutable after creation in v1. |
 | `audit_events` | `id`, `workspace_id`, `actor_user_id`, `actor_type`, `action`, `entity_type`, `entity_id`, `before_json`, `after_json`, `reason`, `correlation_id`, `occurred_at` | Append-only; redact credentials and unnecessary personal data; indexed by entity/time and actor/time. |
 | `idempotency_records` | `workspace_id`, `actor_user_id`, `operation`, `key`, `request_hash`, `response_json`, `created_at`, `expires_at` | Unique workspace/actor/operation/key. |
 | `outbox_events` | `id`, `workspace_id`, `event_type`, `aggregate_type`, `aggregate_id`, `payload_json`, `created_at`, `published_at` | Persisted in same transaction as domain change; delivery/retry is later implementation detail. |
 
 All client-owned tables include `workspace_id`. Repository queries must constrain workspace and authorized client scope. Composite foreign keys should include `workspace_id` to prevent cross-workspace references even if application code is defective.
+
+### 6.2 Contact relationship temporal semantics and SQLite indexes
+
+The following definitions are normative for the first CRM migration. All timestamps are UTC RFC 3339/ISO 8601 strings in one canonical fixed-width representation so lexical comparison is chronological. valid_from is required and defaults to the transaction timestamp; valid_to is nullable. Intervals are half-open: a relationship is valid at instant t exactly when valid_from <= t AND (valid_to IS NULL OR t < valid_to). Adjacent intervals may meet at an endpoint without overlapping.
+
+- Current/active relationship: valid_to IS NULL. V1 does not schedule future relationship starts; insert/update requires valid_from <= transaction timestamp.
+- Primary: is_primary = 1 means the current primary contact for that client. A current primary row must be active. A client may have zero or one current primary contact.
+- Ended relationship: set valid_to to the transaction timestamp and populate ended_at/ended_by_user_id; do not delete the row. valid_to must be strictly greater than valid_from. Ending also sets is_primary=0 and is_billing_contact=0 in the same transaction.
+- NULL valid_to means positive infinity for overlap detection. NULL normalized_email/phone means no uniqueness claim and is excluded from the corresponding partial unique index. Empty normalized strings are invalid.
+
+Required index definitions (column order and predicates are normative):
+
+~~~sql
+CREATE UNIQUE INDEX ux_contacts_workspace_email
+ON contacts(workspace_id, normalized_email)
+WHERE normalized_email IS NOT NULL;
+
+CREATE UNIQUE INDEX ux_client_contacts_active_pair
+ON client_contacts(workspace_id, client_id, contact_id)
+WHERE valid_to IS NULL;
+
+CREATE UNIQUE INDEX ux_client_contacts_active_primary
+ON client_contacts(workspace_id, client_id)
+WHERE valid_to IS NULL AND is_primary = 1;
+
+CREATE INDEX ix_client_contacts_contact_history
+ON client_contacts(workspace_id, contact_id, valid_from, valid_to);
+
+CREATE INDEX ix_client_contacts_client_history
+ON client_contacts(workspace_id, client_id, valid_from, valid_to);
+~~~
+
+Normalized phone is a duplicate candidate, not a hard unique key in v1, because shared/household numbers are possible.
+
+Partial unique indexes prevent duplicate current relationships and multiple current primaries, but cannot alone prohibit overlapping historical intervals. The migration must add BEFORE INSERT and BEFORE UPDATE triggers (or an equivalently reviewed transaction guard) that reject any row for the same workspace/client/contact whose interval overlaps the proposed interval, excluding the row being updated. The overlap predicate is:
+
+~~~sql
+(existing.valid_to IS NULL OR NEW.valid_from < existing.valid_to)
+AND
+(NEW.valid_to IS NULL OR existing.valid_from < NEW.valid_to)
+~~~
+
+The trigger must also reject a second primary interval that overlaps an existing primary interval for the same workspace/client, using the same half-open predicate and is_primary=1. Application writes must execute BEGIN IMMEDIATE, validate client/contact workspace equality, perform the relationship mutation, and commit the audit event atomically. A uniqueness/trigger conflict maps to HTTP 409 CONTACT_RELATIONSHIP_CONFLICT; a stale expected version maps to HTTP 409 CONCURRENT_MODIFICATION. SQLite single-writer serialization plus BEGIN IMMEDIATE prevents two writers from both passing a read-before-write overlap check. The trigger remains the database-level backstop.
+
+For mutable Contact and relationship rows, PATCH requires an If-Match entity version. The server compares it in the same write transaction and increments it on success. No last-write-wins silent overwrite is permitted.
+
 
 `client_access_grants` is the authoritative persisted source for client-level authorization. `allowedClientIds` is a derived, request-scoped result—not a stored or caller-supplied authority. Every grant row is evaluated for matching workspace, subject user, client, scope, `status='active'`, `starts_at <= now` (or NULL), and `expires_at > now` (or NULL). Revoked/expired rows never authorize. No positive authorization cache may outlive a request; if a later implementation introduces caching, grant mutations must increment a workspace/user authorization version and invalidate all affected sessions/caches before the mutation is considered committed. Cross-workspace grants are rejected by composite foreign keys.
 
@@ -247,86 +302,114 @@ All client-owned tables include `workspace_id`. Repository queries must constrai
 - Opportunity 1:N immutable stage history.
 - Activity belongs to exactly one primary CRM aggregate (lead, client, or opportunity).
 
+
 ## 7. Authentication and server-side authorization
 
-### 7.1 Authentication prerequisite
+### 7.1 Authentication prerequisite and transport security
 
-The inspected API currently has no demonstrated authenticated principal. CRM implementation is blocked until an authentication design is separately reviewed and implemented.
+The inspected API has no demonstrated authenticated principal. CRM implementation remains blocked until the authentication and transport controls below are implemented and independently tested.
 
-Recommended baseline for this self-hosted, single-agency installation:
+**Transport policy (normative):**
 
-- Explicit first-run owner bootstrap through a **local, offline administrative CLI only**; no public setup endpoint and no public self-registration.
-- The bootstrap command is permitted only when no active `agency_owner` membership exists and bootstrap state is incomplete. It must acquire the existing database process lock, verify the target workspace, prompt interactively for the owner email and password (no password in command-line arguments/environment/logs), create the user plus `agency_owner` membership and mark bootstrap complete in one transaction. Concurrent invocations must result in exactly one successful owner creation; all later invocations fail closed. No default password or shared bootstrap token exists.
-- At setup, generate a high-entropy, one-time recovery secret and display it once to the local operator; persist only its cryptographic hash, expiry, and used state. The owner must store it offline. Never log or return it from an HTTP endpoint.
-- Owner recovery is also local/offline CLI-only and requires OS-level access to the installation host, exclusive process lock, a verified pre-recovery backup, a valid unexpired unused recovery secret, and explicit interactive confirmation. In one transaction it rotates the owner's credential, revokes all active sessions, consumes the recovery secret, and appends a security audit event. A new recovery secret is generated and shown once. If the secret is lost or expired, recovery requires a separately documented break-glass procedure with physical/administrative host access and backup verification; there is no remote bypass or automatic owner recreation.
-- The bootstrap/recovery command must refuse to run while the application is concurrently writing or when the DB integrity check fails. The exact CLI packaging and cryptographic library remain implementation decisions subject to security review.
-- Passwords stored only as a modern salted password hash (Argon2id preferred; final library choice requires dependency/security review).
-- Opaque random session tokens; only token hashes stored server-side.
-- HttpOnly, Secure (when HTTPS), SameSite cookie; CSRF protection for cookie-authenticated state-changing requests.
-- Session expiry, rotation after login/privilege changes, logout/revocation, rate limiting, and audit of authentication events. Session tokens are opaque, high-entropy, cookie-only, and stored as hashes; rotate on authentication and privilege changes; revoke on logout, password reset, grant revocation affecting access, or membership suspension.
-- No identity inferred from the current hard-coded “Workspace owner” UI label.
-- OIDC/SSO is a future option, not a prerequisite assumed to exist.
+1. HTTPS is mandatory for every non-local connection, including browser-to-edge, proxy-to-origin, API, and administrative web traffic. The application rejects any authenticated request whose effective transport is not HTTPS.
+2. Plain HTTP is permitted only when the TCP peer and requested host are loopback/localhost: IPv4 127.0.0.0/8, IPv6 ::1, or the literal localhost. Private LAN addresses, RFC1918 addresses, link-local addresses, container bridge addresses, and arbitrary hostnames are not local exceptions.
+3. In deployed mode, the session cookie is always Secure; HttpOnly; SameSite=Lax; Path=/; with no Domain attribute and a __Host- name (for example, __Host-majlis_session). State-changing cookie-authenticated requests additionally require a CSRF token and an exact allowed Origin.
+4. For loopback-only development over HTTP, use a separate cookie name (for example, majlis_session_local) with HttpOnly; SameSite=Strict; Path=/, no Domain, and Secure omitted only because browsers cannot send Secure cookies over loopback HTTP. This local cookie is rejected whenever the request is not loopback. Deployed mode must never fall back to it.
+5. SameSite is defense-in-depth, not a replacement for CSRF validation. Cookie values are opaque high-entropy tokens; only token hashes are persisted. Rotate on login, privilege changes, and credential changes; revoke on logout, password reset, grant/permission revocation affecting access, membership suspension, and owner recovery.
 
-The exact authentication implementation and deployment HTTPS model remain ITRB decision items. Until authentication is implemented and tested, CRM endpoints must fail closed.
+**Reverse proxy trust boundary:**
 
-### 7.2 Authorization model
+- Direct TLS termination at the application is preferred. If TLS terminates at a reverse proxy, the proxy-to-application hop must use a protected private channel (TLS or host-local Unix/named pipe equivalent) and the application must be unreachable directly from untrusted networks.
+- Configure an explicit trusted proxy IP/CIDR allowlist or exact hop count; do not use blanket trust proxy = true. Trust Forwarded / X-Forwarded-Proto / X-Forwarded-For only when the immediate socket peer matches the configured trusted proxy. The edge proxy must strip client-supplied forwarded headers and set canonical values.
+- Reject malformed, duplicated, comma-ambiguous, or unexpected forwarded-proto chains. Require exactly https as the effective external scheme. Validate Host against configured public hostnames.
+- If a request arrives from an untrusted peer with forwarded headers, ignore those headers and evaluate direct transport. An attacker-supplied X-Forwarded-Proto: https must never turn HTTP into a trusted request.
+- Fail closed when proxy trust configuration is absent or inconsistent in a deployment relying on proxy TLS termination.
 
-Use RBAC plus explicit client grants (scoped RBAC). A workspace membership establishes the user's workspace role; it does **not** confer access to every client unless the role's explicitly documented workspace-wide permission applies. For scoped roles, access is granted only by `client_access_grants`. Roles:
+**First-owner bootstrap and recovery:**
 
-- `agency_owner`: all CRM records in the workspace; manage memberships and policy.
-- `agency_operator`: workspace-wide operational access only when explicitly granted.
-- `sales`: leads, contacts, and opportunities; client read access needed for assigned opportunities.
-- `client_approver`: read/update only explicitly granted client records and authorized contacts; no workspace-wide lead visibility.
-- `client_contributor`: read limited client records and create permitted notes/activities; no commercial-stage or membership changes.
+- Explicit first-run owner bootstrap is local/offline CLI only; no public setup endpoint and no public self-registration. Acquire an exclusive process lock, verify workspace and database integrity, verify no active owner and incomplete bootstrap state, then create user + owner membership + bootstrap completion atomically. Concurrent attempts yield exactly one success.
+- Password entry is interactive on a TTY; passwords are prohibited in argv, environment variables, command output, logs, and audit payloads. Use a reviewed password hashing algorithm (Argon2id preferred; exact dependency requires a security ADR).
+- Generate a cryptographically random one-time recovery secret, display once, persist only a strong hash and metadata, and require offline storage. Never return it over HTTP or write it to logs.
+- Recovery is local/offline CLI only and requires host access, exclusive process lock, verified backup, valid unused secret, interactive confirmation, and a trusted monotonic security anchor as defined in Section 11. The secret is bound to the current security generation. Successful recovery increments the external generation first, then rotates credentials, revokes all sessions, consumes the secret, creates a replacement secret, and writes audit state. The two-phase protocol and crash behavior are defined in Section 11.2.
+- A lost/expired secret does not authorize automatic owner recreation. Break-glass requires a separate owner-approved runbook, host-level administrative control, verified backup, external anchor reconciliation, and immutable audit evidence.
+- Bootstrap/recovery refuses if DB integrity checks fail, the process lock cannot be acquired, the external security anchor is unavailable, or its generation cannot be reconciled. Exact CLI packaging and cryptographic dependencies remain decisions subject to security review.
 
-Grant scope keys are a closed allowlist: `client.read`, `client.update_profile`, `contact.read`, `contact.link`, `activity.read`, `activity.create`, `activity.update_own`, `opportunity.read`, and `opportunity.propose_transition`. The first release does not support wildcard scopes. `client_access_grants` cannot grant workspace membership, role administration, lead visibility, owner authority, or final commercial approval.
+### 7.2 Trusted principal, roles, and permission identifiers
 
-Grant lifecycle and administration:
+Every request resolves actorId, workspaceId, active membership, role, permission grants, client grants, and current security generation from server-controlled state. User ID, role, workspace ID, allowedClientIds, or permission list supplied by caller is never trusted.
 
-1. Only `agency_owner` may create, change, or revoke grants in v1. A delegated operator cannot grant onward access.
-2. A grant is created by `POST /clients/{clientId}/access-grants`; the server derives `workspace_id` and `granted_by_user_id`, validates the target user has an active membership in the same workspace, validates the client is in that workspace, and accepts only allowlisted scopes and optional UTC expiry.
-3. Grant creation requires a reason and is committed with an immutable `client_access.granted` audit event in the same transaction.
-4. Revocation is `DELETE /clients/{clientId}/access-grants/{grantId}` (soft revoke). The server records `revoked_by_user_id`, `revoked_at`, and reason; it never deletes the grant row. Revoke is idempotent; a repeated revoke returns the existing revoked state.
-5. Expiry is enforced at authorization time even if no background job has updated the row to `expired`. A maintenance task may mark expired rows for reporting only; it is not part of authorization correctness.
-6. Grant changes take effect on the next request. Authorization is resolved from current persisted state; no stale session claim or UI state can preserve revoked access.
-7. Self-grants are rejected for every role, including the owner; owner workspace authority does not require a client grant.
+Roles:
 
-Every request resolves a trusted principal from the server session, then a trusted workspace membership, then current active `client_access_grants`. `allowedClientIds` is calculated server-side for the requested operation and required scope; it is never accepted from a request, token payload, UI, or client cache. Client IDs in URL/body are selectors only; the server intersects them with current grants. Missing identity, membership, grant, scope, or valid grant period yields deny.
+- agency_owner: intrinsic workspace-wide CRM authority and authority to administer memberships, workspace permission grants, and client access grants. Owner status is not grantable through either grant table.
+- agency_operator: no implicit all-record access; receives only explicit owner-delegated workspace permissions and assigned scopes.
+- sales: may see only leads assigned to that actor unless separately granted lead.read.all; may convert only when explicitly granted lead.convert.
+- client_approver: only client/contact/opportunity records within explicit client grants and scopes; no workspace-wide lead visibility.
+- client_contributor: limited read and permitted activity operations within explicit client grants; no commercial transition or membership changes.
 
-### 7.3 Authorization matrix
+Permission identifiers are exact, case-sensitive, namespaced strings. V1 allowlists:
 
-Legend: **A** = all workspace records; **S** = assigned/scoped records only; **G** = explicitly granted client records; **—** = denied; **M** = membership administration.
+- lead.read.assigned — intrinsic to active Sales membership; restricts visibility to leads assigned to actor.
+- lead.read.all — owner-only workspace permission grant to an eligible Sales/Operator member; allows workspace lead visibility, but does not itself authorize conversion.
+- lead.convert — explicit owner-issued workspace permission grant; permits eligible Sales/Operator member to convert only a lead visible to that actor under lead.read.assigned or lead.read.all.
+- client.read, client.update_profile, contact.read, contact.link, activity.read, activity.create, activity.update_own, opportunity.read, opportunity.propose_transition — client-scoped grant scopes only.
+
+**Conversion authorization rule:** the permission identifier is exactly lead.convert. agency_owner possesses it intrinsically. A Sales or Operator member is eligible only if the owner created an active, unexpired workspace_permission_grants row for lead.convert. The actor must also have active workspace membership and visibility of the specific lead: assigned owner match or separate lead.read.all permission. The server checks all conditions inside the conversion transaction immediately before mutation. A client access grant, client role, UI affordance, Idempotency-Key, lead ID, or request-body actor field cannot satisfy this check. Client and workspace permission grants are separate tables and separate authorization domains.
+
+**Granting authority:** only an authenticated agency_owner may grant or revoke lead.convert and lead.read.all for active workspace members. No user may grant to self. A permission grant never grants agency_owner, membership, role administration, or client scopes.
+
+### 7.3 Client access grant lifecycle
+
+client_access_grants remains one row per subject/client/scope. The POST endpoint accepts an array of scopes but creates one database row per scope in one transaction; its response returns an array of grant objects, never a singular ambiguous Grant ID. All scopes are validated before any insert. If any scope is invalid, duplicated, already active, or fails an FK/constraint, the entire operation rolls back. One operation-level audit event records all created grant IDs and scope keys.
+
+- Only agency_owner may create, modify expiry, or revoke grants in v1.
+- Subject must be an active member of the same workspace; client must belong to that workspace; self-grants are rejected.
+- Active means status='active', starts_at IS NULL OR starts_at <= now, and expires_at IS NULL OR now < expires_at.
+- Every authorization decision checks current persisted state and active membership. Revocation, expiry, or membership suspension denies on the next request; no positive authorization cache may outlive the request.
+- Revoke is a soft state transition; never delete the grant row. Repeated revoke returns existing revoked state without duplicate audit events.
+- client_access_grants cannot authorize lead visibility or lead conversion.
+
+### 7.4 Lead visibility and fail-closed enforcement
+
+- agency_owner may list/read all leads in its workspace.
+- sales may list/read only leads where leads.owner_user_id = actorId, unless actor has active lead.read.all.
+- agency_operator may see only assigned leads unless owner grants lead.read.all; there is no implicit workspace-wide operator privilege.
+- Client roles and client access grants never expose Leads. No client role may call lead list, detail, assignment, transition, duplicate-check, or conversion routes.
+- Lead create assigns owner_user_id = actorId server-side. Reassignment is owner-only in v1. A lead selector in URL/body is never proof of visibility.
+- All list, search, detail, duplicate-check, update, transition, and conversion queries include workspace and lead visibility predicates. Out-of-scope IDs return 404 to prevent enumeration.
+
+### 7.5 Authorization matrix
+
+Legend: A = all workspace records; S = assigned lead/opportunity scope; G = explicit client grant; P = active workspace permission grant; — = denied.
 
 | Resource/action | Owner | Operator | Sales | Client approver | Client contributor |
 |---|---:|---:|---:|---:|---:|
-| List all leads | A | S/A only if delegated | S | — | — |
-| Create/update lead | A | S/A only if delegated | S | — | — |
-| Convert lead | A | S only with conversion grant | S only with conversion grant | — | — |
-| List clients | A | S/A only if delegated | S | G | G |
-| Update client profile | A | S/A only if delegated | S limited fields | G limited fields | — |
-| Read contacts | A | S/A only if delegated | S | G | G |
-| Create/update contact links | A | S/A only if delegated | S | G limited | — |
-| Create/update opportunity | A | S/A only if delegated | S | — | — |
-| Change opportunity stage | A | S/A only if delegated | S except owner-only terminal approval | — | — |
-| Read audit events | A | S only if delegated | own actions/scoped | own client-visible events only | — |
-| Manage workspace users/roles | M | — | — | — | — |
-| Create/revoke client access grants | Owner only | — | — | — | — |
-| Run first-owner bootstrap/recovery | Local host operator only, offline CLI; not an API permission | — | — | — | — |
+| List/read leads | A | S or P(lead.read.all) | S or P(lead.read.all) | — | — |
+| Create lead | A | Assigned to self | Assigned to self | — | — |
+| Update assigned lead | A | S | S | — | — |
+| Reassign lead | A | — | — | — | — |
+| Convert visible qualified lead | A (intrinsic lead.convert) | S + P(lead.convert) | S + P(lead.convert) | — | — |
+| List/read clients | A | G or explicit delegated client scope | G or assigned opportunity scope | G | G |
+| Update client profile | A | G + delegated scope | limited assigned scope | G + client.update_profile | — |
+| Read/link contacts | A | G + delegated scope | assigned scope | G + contact.read / contact.link | G + contact.read |
+| Create/update opportunities | A | assigned/delegated scope | assigned scope | — | — |
+| Propose opportunity transition | A | delegated scope | assigned scope | — | — |
+| Finalize won/reopen terminal stage | Owner only | — | — | — | — |
+| Create/read activities | A | only authorized parent scope | only authorized parent scope | G + activity.* | G + activity.* within allowlist |
+| Read audit events | A | explicitly delegated subset | own actions only | client-visible subset only | — |
+| Manage memberships/roles | A | — | — | — | — |
+| Grant/revoke workspace permissions | A | — | — | — | — |
+| Grant/revoke client access | A | — | — | — | — |
+| First-owner bootstrap/recovery | Local host operator, offline CLI only | — | — | — | — |
 
-The exact operator delegation model and whether sales may mark a deal won are **DECISION REQUIRED**. Safe default: only agency owner may finalize `won`; sales may request the transition.
+### 7.6 Server-side enforcement requirements
 
-### 7.4 Enforcement requirements
-
-- Authentication middleware runs before every `/api/v1/crm/*` handler.
-- Authorization service returns a typed context: `actorId`, `workspaceId`, `role`, `allowedClientIds`, `permissions`, and `authorizationVersion`. The context is derived from the authenticated session, active membership, and current persisted grants.
-- Repository methods require this context; do not expose unscoped `getById(id)` for client-owned entities.
-- Every SELECT/UPDATE/DELETE includes workspace and client scope predicates.
-- Every write validates both parent and child records in the same authorized workspace.
-- No authorization decision is made in React alone.
-- A guessed ID from another workspace/client returns 404 (not 403) to reduce record enumeration.
-- Permission failures are audit-logged without leaking record contents.
-- Grant creation/revocation and membership suspension invalidate any derived authorization context; the next request must re-read current grant state. A grant revocation cannot be delayed until session expiry.
-- Only the owner can grant/revoke in v1; a failed or missing grant lookup is deny-by-default.
+- Authentication middleware runs before every CRM route; non-local HTTP is rejected before session authentication.
+- One authorization service builds typed request context from verified session, active membership, role, permission grants, client grants, and security generation.
+- Repositories require that context; no unscoped getById(id) is exposed for protected entities.
+- Every SELECT/UPDATE/DELETE includes workspace plus record visibility/client-scope predicates.
+- Conversion repeats actor, role, lead.convert, lead visibility, status, and duplicate checks inside the same transaction as the write.
+- Grant/permission revocation and membership suspension are effective on the next request; no session claim or UI state can preserve access.
+- Denials are audited with minimal metadata and without disclosing record contents. Missing identity, membership, permission, grant, scope, secure transport, or anchor state is deny-by-default.
 
 ## 8. API contracts
 
@@ -382,6 +465,8 @@ Status mapping: 400 malformed input; 401 unauthenticated; 403 authenticated but 
 | PATCH | `/contacts/{contactId}` | Update contact |
 | POST | `/clients/{clientId}/contacts` | Link an existing/new contact to a client |
 | GET | `/clients/{clientId}/access-grants` | Owner lists grants for this client |
+| POST | `/workspace/members/{userId}/permission-grants` | Owner grants allowlisted workspace permissions, including lead.convert |
+| DELETE | `/workspace/members/{userId}/permission-grants/{grantId}` | Owner revokes one workspace permission grant |
 | POST | `/clients/{clientId}/access-grants` | Owner creates a scoped grant |
 | DELETE | `/clients/{clientId}/access-grants/{grantId}` | Owner revokes a grant; soft revoke only |
 | DELETE | `/clients/{clientId}/contacts/{contactId}` | End relationship (soft close, not delete contact) |
