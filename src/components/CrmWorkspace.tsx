@@ -55,6 +55,182 @@ export function LoginPanel({ locale, onLogin }: {
   </section>;
 }
 
+type Client = { id: string; name: string; websiteHost: string | null; status: string; activeContactCount: number };
+type Contact = { id: string; firstName: string; lastName: string; email: string | null; phone: string | null; jobTitle: string | null };
+
+function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; locale: 'en' | 'ar'; role: string }) {
+  const [clients, setClients] = useState<Client[]>([]);
+  const [selected, setSelected] = useState<{ id: string; name: string; contacts: Contact[] } | null>(null);
+  const [name, setName] = useState('');
+  const [website, setWebsite] = useState('');
+  const [contactId, setContactId] = useState('');
+  const [relationshipTitle, setRelationshipTitle] = useState('');
+  const [isPrimary, setIsPrimary] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(true);
+  const ar = locale === 'ar';
+  const owner = role === 'agency_owner';
+
+  async function load() {
+    setLoading(true);
+    try {
+      const response = await fetch('/api/crm/clients', { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load clients.'));
+      setClients(data.data?.clients || []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to load clients.');
+    } finally { setLoading(false); }
+  }
+  useEffect(() => { void load(); }, []);
+
+  async function selectClient(client: Client) {
+    setError('');
+    try {
+      const response = await fetch(`/api/crm/clients/${client.id}`, { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load client details.'));
+      setSelected(data.data.client);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to load client details.');
+    }
+  }
+
+  async function createClient(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(''); setNotice('');
+    try {
+      const response = await fetch('/api/crm/clients', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ name, website: website.trim() || null }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to create client.'));
+      setName(''); setWebsite(''); setNotice(ar ? 'تم إنشاء العميل.' : 'Client created.');
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to create client.'); }
+  }
+
+  async function linkContact(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/clients/${selected.id}/contacts`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ contactId, relationshipTitle: relationshipTitle || null, isPrimary }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to link contact.'));
+      setContactId(''); setRelationshipTitle(''); setIsPrimary(false);
+      setNotice(ar ? 'تم ربط جهة الاتصال.' : 'Contact linked.');
+      await selectClient({ id: selected.id, name: selected.name, status: 'active', websiteHost: null, activeContactCount: 0 });
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to link contact.'); }
+  }
+
+  return <section className="panel crm-entity-panel">
+    <div className="panel-heading"><div><h2>{ar ? 'العملاء' : 'Clients'}</h2><p>{ar ? 'سجلات العملاء وعلاقات جهات الاتصال.' : 'Client records and contact relationships.'}</p></div><span className="protected-pill">{clients.length}</span></div>
+    {owner && <form className="intake-form crm-compact-form" onSubmit={createClient}>
+      <label>{ar ? 'اسم العميل' : 'Client name'}<input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
+      <label>{ar ? 'الموقع الإلكتروني' : 'Website'}<input type="url" maxLength={2048} value={website} onChange={(event) => setWebsite(event.target.value)} placeholder="https://" /></label>
+      <div className="intake-footer"><span>{ar ? 'إنشاء عميل جديد' : 'Create a new client'}</span><button className="button primary" type="submit">{ar ? 'إضافة عميل' : 'Add client'}</button></div>
+    </form>}
+    {loading ? <div className="reviews-empty">{ar ? 'جارٍ التحميل…' : 'Loading…'}</div> : <div className="crm-entity-list">
+      {clients.map((client) => <button key={client.id} className={selected?.id === client.id ? 'crm-entity-item selected' : 'crm-entity-item'} onClick={() => void selectClient(client)}>
+        <span><strong>{client.name}</strong><small>{client.websiteHost || (ar ? 'لا يوجد موقع' : 'No website')} · {client.activeContactCount} {ar ? 'جهة اتصال' : 'contacts'}</small></span><span>›</span>
+      </button>)}
+      {!clients.length && <div className="reviews-empty">{ar ? 'لا توجد سجلات عملاء.' : 'No clients available.'}</div>}
+    </div>}
+    {selected && <div className="crm-client-detail">
+      <h3>{selected.name}</h3>
+      <p>{ar ? 'جهات الاتصال المرتبطة' : 'Linked contacts'}</p>
+      {selected.contacts.map((contact) => <div className="crm-contact-row" key={contact.id}>
+        <span><strong>{contact.firstName} {contact.lastName}</strong><small>{contact.email || contact.phone || ''}</small></span>
+        {contact.isPrimary && <span className="protected-pill">{ar ? 'رئيسي' : 'Primary'}</span>}
+      </div>)}
+      {selected.contacts.length === 0 && <small>{ar ? 'لا توجد جهات اتصال مرتبطة.' : 'No linked contacts.'}</small>}
+      <form className="intake-form crm-compact-form" onSubmit={linkContact}>
+        <label>{ar ? 'معرّف جهة الاتصال' : 'Contact ID'}<input required value={contactId} onChange={(event) => setContactId(event.target.value)} /></label>
+        <label>{ar ? 'المسمى في العلاقة' : 'Relationship title'}<input maxLength={120} value={relationshipTitle} onChange={(event) => setRelationshipTitle(event.target.value)} /></label>
+        <label className="crm-checkbox-label"><input type="checkbox" checked={isPrimary} onChange={(event) => setIsPrimary(event.target.checked)} />{ar ? 'جهة الاتصال الرئيسية' : 'Primary contact'}</label>
+        <div className="intake-footer"><span>{ar ? 'يتطلب صلاحية contact.link' : 'Requires contact.link scope'}</span><button className="button outline" type="submit">{ar ? 'ربط جهة الاتصال' : 'Link contact'}</button></div>
+      </form>
+    </div>}
+    {error && <div className="notice error-notice" role="alert">{error}</div>}
+    {notice && <div className="notice" role="status">{notice}</div>}
+  </section>;
+}
+
+function ContactWorkspace({ csrfToken, locale, role }: { csrfToken: string; locale: 'en' | 'ar'; role: string }) {
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [search, setSearch] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [jobTitle, setJobTitle] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(true);
+  const ar = locale === 'ar';
+  const owner = role === 'agency_owner';
+
+  async function load() {
+    setLoading(true);
+    try {
+      const response = await fetch(`/api/crm/contacts?q=${encodeURIComponent(search)}`, { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load contacts.'));
+      setContacts(data.data?.contacts || []);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load contacts.'); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void load(); }, [search]);
+
+  async function createContact(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(''); setNotice('');
+    try {
+      const response = await fetch('/api/crm/contacts', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ firstName, lastName: lastName || null, email: email || null, phone: phone || null, jobTitle: jobTitle || null }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to create contact.'));
+      setFirstName(''); setLastName(''); setEmail(''); setPhone(''); setJobTitle('');
+      setNotice(ar ? 'تم إنشاء جهة الاتصال.' : 'Contact created.');
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to create contact.'); }
+  }
+
+  return <section className="panel crm-entity-panel">
+    <div className="panel-heading"><div><h2>{ar ? 'جهات الاتصال' : 'Contacts'}</h2><p>{ar ? 'سجل مركزي لجهات الاتصال مع صلاحيات وصول مرتبطة بالعميل.' : 'A central contact register with client-scoped access.'}</p></div><span className="protected-pill">{contacts.length}</span></div>
+    <label className="crm-search-label">{ar ? 'بحث' : 'Search'}<input value={search} onChange={(event) => setSearch(event.target.value)} maxLength={100} placeholder={ar ? 'الاسم أو البريد أو الهاتف' : 'Name, email or phone'} /></label>
+    {owner && <form className="intake-form crm-compact-form" onSubmit={createContact}>
+      <label>{ar ? 'الاسم الأول' : 'First name'}<input required maxLength={100} value={firstName} onChange={(event) => setFirstName(event.target.value)} /></label>
+      <label>{ar ? 'اسم العائلة' : 'Last name'}<input maxLength={100} value={lastName} onChange={(event) => setLastName(event.target.value)} /></label>
+      <label>{ar ? 'البريد الإلكتروني' : 'Email'}<input type="email" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} /></label>
+      <label>{ar ? 'الهاتف' : 'Phone'}<input maxLength={50} value={phone} onChange={(event) => setPhone(event.target.value)} /></label>
+      <label>{ar ? 'المسمى الوظيفي' : 'Job title'}<input maxLength={120} value={jobTitle} onChange={(event) => setJobTitle(event.target.value)} /></label>
+      <div className="intake-footer"><span>{ar ? 'إنشاء جهة اتصال' : 'Create a contact'}</span><button className="button primary" type="submit">{ar ? 'إضافة جهة اتصال' : 'Add contact'}</button></div>
+    </form>}
+    {loading ? <div className="reviews-empty">{ar ? 'جارٍ التحميل…' : 'Loading…'}</div> : <div className="crm-entity-list">
+      {contacts.map((contact) => <div className="crm-entity-item" key={contact.id}>
+        <span><strong>{contact.firstName} {contact.lastName}</strong><small>{[contact.email,contact.phone,contact.jobTitle].filter(Boolean).join(' · ')}</small></span>
+        <code>{contact.id.slice(0,8)}</code>
+      </div>)}
+      {!contacts.length && <div className="reviews-empty">{ar ? 'لا توجد جهات اتصال متاحة.' : 'No contacts available.'}</div>}
+    </div>}
+    {error && <div className="notice error-notice" role="alert">{error}</div>}
+    {notice && <div className="notice" role="status">{notice}</div>}
+  </section>;
+}
+
 export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   user: AuthUser;
   csrfToken: string;
