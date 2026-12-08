@@ -764,7 +764,7 @@ No operational result is inferred from the document commit, CI, or prior status 
 
 ## 12. Acceptance-test specification for ITRB
 
-These are required tests for a later implementation; none is claimed as run. The original 28 scenarios are retained; CRM-A29–CRM-A46 add the ITRB grant, bootstrap/recovery, API, and Activity coverage.
+These are required tests for a later implementation; none is claimed as run. CRM-A01–CRM-A46 are retained unless an explicit superseding scenario is listed. CRM-A47 onward add V0.3.0 transport, conversion authorization, contact temporal integrity, atomic grant cardinality, complete mutation contracts, and rollback-resistant recovery coverage.
 
 | ID | Scenario | Expected result |
 |---|---|---|
@@ -815,6 +815,41 @@ These are required tests for a later implementation; none is claimed as run. The
 | CRM-A45 | Recovery CLI runs without exclusive lock or verified backup | Recovery aborts before credential/session mutation |
 | CRM-A46 | Owner recovery succeeds then old recovery secret is reused | Second recovery is denied; no credential/session changes |
 
+| CRM-A47 | Sales member without lead.convert calls conversion for an assigned qualified lead | 403; no client/opportunity/lead mutation; denial audit event |
+| CRM-A48 | Sales member has lead.convert but lead is not assigned and no lead.read.all exists | 404/403 non-enumeration denial; no mutation |
+| CRM-A49 | Owner grants lead.convert to eligible Sales member | One workspace permission grant and audit event commit; no client grant is created |
+| CRM-A50 | Owner revokes lead.convert while Sales session remains active | Next conversion request denied; session/UI claims do not preserve permission |
+| CRM-A51 | Client grant exists but actor has no lead visibility/conversion permission | Lead remains invisible and conversion denied |
+| CRM-A52 | Non-local HTTP request includes forged X-Forwarded-Proto: https from untrusted peer | Request rejected; no session authenticated |
+| CRM-A53 | Trusted proxy terminates TLS with valid configured peer and canonical HTTPS header | Request accepted only through trusted proxy path; cookie has Secure/HttpOnly/SameSite policy |
+| CRM-A54 | Deployed request has missing/invalid proxy trust configuration or ambiguous forwarded chain | Fail closed; authenticated route unavailable |
+| CRM-A55 | Attempt to authenticate over private LAN HTTP | Rejected; loopback exception does not apply |
+| CRM-A56 | Multi-scope client grant contains one invalid or duplicate scope | Entire transaction rolls back; zero grant rows and no success audit event |
+| CRM-A57 | Valid multi-scope client grant creates N scopes | Exactly N grant rows, response has N grant objects, one operation audit event |
+| CRM-A58 | Grant creation response is inspected for singular grantId ambiguity | Contract returns grants[]; no singular grant identifier is used for batch creation |
+| CRM-A59 | Revoke one grant from a multi-scope grant set | Only that scope row is soft-revoked; remaining scopes stay active; one revoke audit event |
+| CRM-A60 | Duplicate active client grant for one requested scope causes conflict | Entire multi-scope grant operation rolls back atomically |
+| CRM-A61 | Insert two active client-contact relationships for same workspace/client/contact | Partial unique index rejects second current row |
+| CRM-A62 | Insert two active primary contacts for one client | Partial unique index rejects second current primary |
+| CRM-A63 | Insert overlapping historical relationship intervals for same client/contact | Trigger/transaction guard rejects overlap |
+| CRM-A64 | Insert adjacent half-open intervals where old valid_to equals new valid_from | Allowed; intervals do not overlap |
+| CRM-A65 | Set valid_to equal to or earlier than valid_from | Rejected by CHECK/trigger; no mutation |
+| CRM-A66 | Concurrent writers attempt conflicting contact relationship/primary updates | BEGIN IMMEDIATE plus index/trigger allows at most one; other receives 409 |
+| CRM-A67 | PATCH Contact/relationship with stale If-Match version | 409 CONCURRENT_MODIFICATION; current data unchanged |
+| CRM-A68 | Activity is created against a Contact without an active same-workspace client relationship | Rejected; no activity row |
+| CRM-A69 | Activity request supplies zero or multiple parent types including Contact | API validation and four-parent SQL CHECK reject it |
+| CRM-A70 | Every mutating endpoint receives an unknown field or client-supplied actor/workspace field | 400; no mutation; trusted actor remains server-derived |
+| CRM-A71 | Every mutating endpoint omits Idempotency-Key or sends malformed key | 400; no mutation |
+| CRM-A72 | Conversion request passes client-scoped grant but lacks workspace lead.convert permission | Denied; client grant cannot satisfy conversion permission |
+| CRM-A73 | Restore a backup created before successful Owner recovery | DB quarantined because generation < external anchor; prior recovery secret and old sessions remain invalid |
+| CRM-A74 | External monotonic anchor is unavailable or fails authenticity check | All authenticated access denied; no fallback to SQLite generation |
+| CRM-A75 | Crash after anchor advances but before SQLite recovery transaction commits | Old sessions/secrets invalid by generation; system remains recovery-pending and resumes forward only |
+| CRM-A76 | Restore backup where SQLite revoked_at fields predate Owner recovery but generation is stale | Every session denied due generation mismatch regardless of persisted revoked fields |
+| CRM-A77 | Restore reconciliation completes | DB generation equals anchor; credentials/recovery secret rotated; all pre-anchor sessions invalid; audit event recorded |
+| CRM-A78 | Every mutation endpoint is validated against its documented request/response/error contract | Contract tests confirm required/optional/nullability/enums/limits/server-derived fields/authorization/idempotency/audit mapping |
+| CRM-A79 | Grant/permission revocation races with protected mutation | Transaction-time authorization prevents stale grant use; either mutation precedes revocation or denial follows it deterministically |
+| CRM-A80 | Client role attempts any Lead endpoint | Denied with no lead metadata disclosure and security denial audit event |
+
 ### 12.1 Required evidence bundle
 
 Before ITRB can mark implementation accepted, provide:
@@ -828,6 +863,34 @@ Before ITRB can mark implementation accepted, provide:
 - authorization negative-test evidence, including cross-client and cross-workspace attempts;
 - CI results on supported operating systems;
 - explicit list of tests not run and residual risks.
+
+
+### 12.2 ITRB finding traceability — V0.3.0 self-assessment
+
+Statuses below describe completeness of this document submission only. They are not an ITRB closure decision, implementation verification, or security certification. Evidence points to normative sections and scenario IDs.
+
+| Finding ID | Previous Status | V0.3.0 Status | Document Section | Evidence |
+|---|---|---|---|---|
+| CRM-001 | PARTIALLY RESOLVED | RESOLVED | 4.2, 7.2–7.4, 7.6, 8.4, 8.8 | Exact lead.convert identifier; owner-issued workspace permission; lead visibility predicates; deny-by-default and revoke semantics; CRM-A47–A52, A72 |
+| CRM-002 | PARTIALLY RESOLVED | RESOLVED | 7.1, 11.2–11.3 | Offline bootstrap/recovery, one-time secret lifecycle, generation binding, session invalidation; CRM-A33–A36, A44–A46, A73–A77 |
+| CRM-003 | PARTIALLY RESOLVED | RESOLVED | 8.1–8.5, 8.8–8.9 | Trusted actor derivation, closed schemas, uniform idempotency, endpoint-level authorization/validation/errors/audit; CRM-A37–A39, A70–A71, A78 |
+| CRM-004 | PARTIALLY RESOLVED | RESOLVED | 6.1–6.2, 8.2, 8.7–8.9 | Four-parent Activity cardinality, composite FKs, Contact relationship rule, immutable parent, update/delete semantics; CRM-A40–A43, A68–A69 |
+| CRM-005 | RESOLVED | RESOLVED | 1, 14 | CRM-DEC-09 preserved; no milestone reordering or combining |
+| CRM-006 | NEW | RESOLVED | 4.2, 7.2–7.6, 8.2, 8.4, 8.8 | Conversion permission, grantor, eligible roles, lead visibility, transactional authorization, revocation/audit; CRM-A47–A52, A72, A79 |
+| CRM-007 | NEW | RESOLVED | 7.1, 8.1 | Non-local HTTPS, loopback exception, cookie flags, trusted proxy allowlist and forwarded-header rules; CRM-A52–A55 |
+| CRM-008 | NEW | RESOLVED | 8.2–8.9 | Mutation endpoint catalogue with request fields, required/optional/nullability, enums, limits, actor, authorization, idempotency, response, errors, audit; CRM-A70–A71, A78 |
+| CRM-009 | NEW | RESOLVED | 6.1–6.2, 8.8–8.9, 10.3 | Partial unique index SQL, predicates, NULL semantics, half-open intervals, overlap triggers, BEGIN IMMEDIATE, optimistic concurrency; CRM-A61–A67 |
+| CRM-010 | NEW | RESOLVED | 6.1, 7.3, 8.6, 8.8–8.9 | One row per scope; atomic batch creation; grants[] response; single-row revoke semantics; audit/idempotency; CRM-A56–A60 |
+| CRM-011 | NEW | RESOLVED | 7.1, 11.1–11.4 | External monotonic anchor, generation-bound secrets/sessions, forward-only recovery and stale-backup quarantine; CRM-A73–A77 |
+
+### 12.3 Design consistency cross-check
+
+- **ERD ↔ API:** every mutation route maps to a named entity/relationship; Contact-parent Activities map to activities.contact_id and current client_contacts relationship validation.
+- **Permission matrix ↔ endpoints:** lead.convert is a workspace permission, not a client scope; owner grant/revoke routes administer it; conversion checks it and lead visibility inside the transaction.
+- **Grant model ↔ database:** client grants are one row per client/scope; batch request produces N rows atomically and returns grants[]; workspace permission grants are a separate entity with a separate allowlist and indexes.
+- **Recovery ↔ backup/restore:** SQLite is not the authority for monotonic security generation; any restored generation below the external anchor is quarantined; session/recovery validity is generation-bound.
+- **Roadmap ↔ scope:** CRM remains first; Services & Offers, Projects & Tasks, Shared Brain, Agent Orchestration, then Marketing Integrations remain later distinct milestones. None is started by this document.
+- **Test specification ↔ evidence:** CRM-A01–A80 are future acceptance requirements; none is represented as executed by this documentation task.
 
 ## 13. Delivery and review gates
 
