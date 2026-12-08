@@ -184,6 +184,21 @@ export function createCrmStore(getDatabase, persist) {
       `, [normalizedEmail]);
     },
 
+    listWorkspacePermissionGrants({ actor, userId }) {
+      if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may inspect workspace permission grants.');
+      const member = queryOne(getDatabase(), 'SELECT 1 FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?', [actor.workspaceId, userId]);
+      if (!member) throw crmError(404, 'MEMBER_NOT_FOUND', 'Workspace member was not found.');
+      return queryAll(getDatabase(), `
+        SELECT id,permission_key,status,expires_at,reason,created_at,revoked_at,revoked_by_user_id
+        FROM workspace_permission_grants WHERE workspace_id = ? AND subject_user_id = ?
+        ORDER BY created_at DESC,id
+      `, [actor.workspaceId, userId]).map((row) => ({
+        id: row.id, userId, permission: row.permission_key, status: row.status,
+        expiresAt: row.expires_at, reason: row.reason, createdAt: row.created_at,
+        revokedAt: row.revoked_at, revokedByUserId: row.revoked_by_user_id,
+      }));
+    },
+
     listWorkspacePermissions(workspaceId, userId, now) {
       return queryAll(getDatabase(), `
         SELECT permission_key FROM workspace_permission_grants
