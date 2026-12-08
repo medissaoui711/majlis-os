@@ -704,8 +704,36 @@ export function createCrmStore(getDatabase, persist) {
     },
 
     getActivity({ actor, activityId }) {
-      const activity = this.listActivities({ actor, limit: 100 }).find((row) => row.id === activityId);
-      return activity || null;
+      const database = getDatabase();
+      const row = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
+      if (!row) return null;
+      if (actor.role !== 'agency_owner') {
+        const now = new Date().toISOString();
+        let visible = false;
+        if (row.lead_id) {
+          const lead = queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, row.lead_id]);
+          visible = Boolean(lead && (lead.owner_user_id === actor.actorId || queryOne(database, `
+            SELECT 1 FROM workspace_permission_grants WHERE workspace_id = ? AND subject_user_id = ?
+              AND permission_key = 'lead.read.all' AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+          `, [actor.workspaceId, actor.actorId, now])));
+        } else if (row.opportunity_id) {
+          const opportunity = queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, row.opportunity_id]);
+          visible = Boolean(opportunity && opportunity.owner_user_id === actor.actorId);
+        } else if (row.client_id) {
+          visible = hasClientGrant(database, actor.workspaceId, row.client_id, actor.actorId, ['client.read','activity.read'], now);
+        } else if (row.contact_id) {
+          visible = hasClientGrant(database, actor.workspaceId, row.context_client_id, actor.actorId, ['client.read','activity.read'], now);
+        }
+        if (!visible) return null;
+      }
+      return {
+        id: row.id, leadId: row.lead_id, clientId: row.client_id, contactId: row.contact_id,
+        contextClientId: row.context_client_id, opportunityId: row.opportunity_id,
+        type: row.type, summary: row.summary, dueAt: row.due_at,
+        completedAt: row.completed_at, completedByUserId: row.completed_by_user_id,
+        createdByUserId: row.created_by_user_id, createdAt: row.created_at,
+        updatedAt: row.updated_at, version: row.version,
+      };
     },
 
     createActivity({ actor, parent, type, summary, dueAt, idempotency, activityId, auditId }) {
