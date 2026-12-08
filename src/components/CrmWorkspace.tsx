@@ -548,6 +548,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   const [permissionReason, setPermissionReason] = useState('');
   const [permissionExpiresAt, setPermissionExpiresAt] = useState('');
   const [workspaceGrants, setWorkspaceGrants] = useState<{ id: string; permission: string; status: string; expiresAt: string | null; reason: string }[]>([]);
+  const [workspaceMembers, setWorkspaceMembers] = useState<{ id: string; email: string; displayName: string; role: string; status: string }[]>([]);
   const [section, setSection] = useState<'leads' | 'clients' | 'contacts' | 'opportunities'>('leads');
   const [companyName, setCompanyName] = useState('');
   const [source, setSource] = useState('referral');
@@ -573,7 +574,23 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
     }
   }
 
-  useEffect(() => { if (section === 'leads') void loadLeads(); }, [section]);
+  async function loadWorkspaceMembers() {
+    try {
+      const response = await fetch('/api/crm/workspace/members', { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load workspace members.'));
+      setWorkspaceMembers(data.data?.members || []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to load workspace members.');
+    }
+  }
+
+  useEffect(() => {
+    if (section === 'leads') {
+      void loadLeads();
+      if (user.role === 'agency_owner') void loadWorkspaceMembers();
+    }
+  }, [section, user.role]);
 
   async function signOut() {
     try {
@@ -808,7 +825,10 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
     {user.role === 'agency_owner' && <section className="panel crm-entity-panel">
       <div className="panel-heading"><div><h2>{ar ? 'صلاحيات فريق الوكالة' : 'Agency team permissions'}</h2><p>{ar ? 'منح صلاحيات تحويل العملاء أو الاطلاع على جميع العملاء المحتملين.' : 'Grant lead conversion or all-leads visibility permissions.'}</p></div></div>
       <form className="intake-form crm-compact-form" onSubmit={createWorkspaceGrant}>
-        <label>{ar ? 'معرّف عضو الفريق' : 'Team member user ID'}<input required value={permissionUserId} onChange={(event) => setPermissionUserId(event.target.value)} /></label>
+        <label>{ar ? 'عضو الفريق' : 'Team member'}<select required value={permissionUserId} onChange={(event) => setPermissionUserId(event.target.value)}>
+          <option value="">{ar ? 'اختر عضواً' : 'Select a member'}</option>
+          {workspaceMembers.filter((member) => member.status === 'active' && member.role !== 'agency_owner').map((member) => <option key={member.id} value={member.id}>{member.displayName} · {member.email} · {member.role}</option>)}
+        </select></label>
         <label>{ar ? 'الصلاحية' : 'Permission'}<select value={permissionKey} onChange={(event) => setPermissionKey(event.target.value)}>
           <option value="lead.convert">lead.convert</option><option value="lead.read.all">lead.read.all</option>
         </select></label>
@@ -844,7 +864,10 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
       </form>}
       {user.role === 'agency_owner' && <form className="intake-form crm-compact-form" onSubmit={assignSelectedLead}>
         <h3>{ar ? 'إعادة تعيين المسؤول' : 'Reassign lead'}</h3>
-        <label>{ar ? 'معرّف المستخدم المسؤول' : 'Assignee user ID'}<input required value={assigneeUserId} onChange={(event) => setAssigneeUserId(event.target.value)} /></label>
+        <label>{ar ? 'المستخدم المسؤول' : 'Assignee'}<select required value={assigneeUserId} onChange={(event) => setAssigneeUserId(event.target.value)}>
+          <option value="">{ar ? 'اختر عضواً' : 'Select a member'}</option>
+          {workspaceMembers.filter((member) => member.status === 'active' && member.role !== 'agency_owner').map((member) => <option key={member.id} value={member.id}>{member.displayName} · {member.email} · {member.role}</option>)}
+        </select></label>
         <label>{ar ? 'سبب إعادة التعيين' : 'Assignment reason'}<input required maxLength={1000} value={assignmentReason} onChange={(event) => setAssignmentReason(event.target.value)} /></label>
         <div className="intake-footer"><span>{ar ? 'المالك فقط' : 'Agency Owner only'}</span><button className="button outline" type="submit">{ar ? 'إعادة التعيين' : 'Reassign'}</button></div>
       </form>}
