@@ -235,6 +235,7 @@ describe('CRM HTTP API', () => {
     const events = (await audit.json()).data.events;
     expect(events.map((event) => event.action)).toContain('opportunity.created');
     expect(events[0].before).toBeNull();
+    expect(events[0].after).toMatchObject({ id: opportunity.id, stageKey: 'discovery' });
   });
 
 });
