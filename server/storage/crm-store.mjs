@@ -801,6 +801,79 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    createOpportunityFromLead({ actor, leadId, name, reason, idempotency, opportunityId, historyId, auditId, outboxId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        if (!lead) throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        if (lead.status !== 'qualified') throw crmError(409, 'LEAD_NOT_QUALIFIED', 'Only a qualified Lead can create an Opportunity.');
+        if (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId) throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        database.run(`
+          INSERT INTO opportunities (
+            id,workspace_id,lead_id,client_id,name,stage_key,amount_minor,currency,
+            expected_close_date,owner_user_id,created_by_user_id,created_at,updated_at,version
+          ) VALUES (?,?,?,NULL,?,'discovery',NULL,NULL,NULL,?,?,?,?,1)
+        `, [opportunityId, actor.workspaceId, leadId, name.trim(), actor.actorId, actor.actorId, idempotency.now, idempotency.now]);
+        database.run(`
+          INSERT INTO opportunity_stage_history (id,workspace_id,opportunity_id,from_stage,to_stage,actor_user_id,reason,occurred_at)
+          VALUES (?,?,?,NULL,'discovery',?,?,?)
+        `, [historyId, actor.workspaceId, opportunityId, actor.actorId, reason.trim(), idempotency.now]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'opportunity.created', entityType: 'opportunity', entityId: opportunityId,
+          after: { id: opportunityId, leadId, name: name.trim(), stageKey: 'discovery' },
+          reason, at: idempotency.now,
+        });
+        database.run(`
+          INSERT INTO outbox_events (id,workspace_id,event_type,aggregate_type,aggregate_id,payload_json,created_at)
+          VALUES (?,?, 'opportunity.created','opportunity',?,?,?)
+        `, [outboxId, actor.workspaceId, opportunityId, JSON.stringify({ opportunityId, leadId }), idempotency.now]);
+        return { status: 201, body: { data: { opportunity: {
+          id: opportunityId, leadId, clientId: null, name: name.trim(), stageKey: 'discovery',
+          amountMinor: null, currency: null, expectedCloseDate: null,
+          ownerUserId: actor.actorId, createdAt: idempotency.now, updatedAt: idempotency.now, version: 1,
+        } } } };
+      });
+    },
+
+    listAuditEvents({ actor, entityType, entityId, limit = 100 }) {
+      const database = getDatabase();
+      const clauses = ['workspace_id = ?'];
+      const values = [actor.workspaceId];
+      if (entityType) { clauses.push('entity_type = ?'); values.push(entityType); }
+      if (entityId) { clauses.push('entity_id = ?'); values.push(entityId); }
+      if (actor.role !== 'agency_owner') {
+        const now = new Date().toISOString();
+        clauses.push(`(
+          (entity_type = 'lead' AND EXISTS (SELECT 1 FROM leads l WHERE l.workspace_id = audit_events.workspace_id
+            AND l.id = audit_events.entity_id AND (l.owner_user_id = ? OR EXISTS (
+              SELECT 1 FROM workspace_permission_grants g WHERE g.workspace_id = audit_events.workspace_id
+                AND g.subject_user_id = ? AND g.permission_key = 'lead.read.all' AND g.status = 'active'
+                AND (g.expires_at IS NULL OR g.expires_at > ?)))))
+          OR (entity_type = 'opportunity' AND EXISTS (SELECT 1 FROM opportunities o WHERE o.workspace_id = audit_events.workspace_id
+            AND o.id = audit_events.entity_id AND (o.owner_user_id = ? OR EXISTS (
+              SELECT 1 FROM client_access_grants g WHERE g.workspace_id = o.workspace_id AND g.client_id = o.client_id
+                AND g.subject_user_id = ? AND g.scope_key = 'opportunity.read' AND g.status = 'active'
+                AND (g.starts_at IS NULL OR g.starts_at <= ?) AND (g.expires_at IS NULL OR g.expires_at > ?)))))
+          OR (entity_type = 'client' AND EXISTS (SELECT 1 FROM client_access_grants g WHERE g.workspace_id = audit_events.workspace_id
+            AND g.client_id = audit_events.entity_id AND g.subject_user_id = ? AND g.scope_key = 'client.read'
+            AND g.status = 'active' AND (g.starts_at IS NULL OR g.starts_at <= ?) AND (g.expires_at IS NULL OR g.expires_at > ?)))
+        )`);
+        values.push(actor.actorId, actor.actorId, now, actor.actorId, actor.actorId, now, now, actor.actorId, now, now);
+      }
+      values.push(Math.min(Math.max(Number(limit) || 100, 1), 100));
+      return queryAll(database, `
+        SELECT id,actor_user_id,actor_type,action,entity_type,entity_id,before_json,after_json,reason,correlation_id,occurred_at
+        FROM audit_events WHERE ${clauses.join(' AND ')}
+        ORDER BY occurred_at DESC,id DESC LIMIT ?
+      `, values).map((row) => ({
+        id: row.id, actorUserId: row.actor_user_id, actorType: row.actor_type,
+        action: row.action, entityType: row.entity_type, entityId: row.entity_id,
+        before: row.before_json ? JSON.parse(row.before_json) : null,
+        after: row.after_json ? JSON.parse(row.after_json) : null,
+        reason: row.reason, correlationId: row.correlation_id, occurredAt: row.occurred_at,
+      }));
+    },
+
     listOpportunities({ actor, clientId, stageKey, limit = 100 }) {
       const clauses = ['o.workspace_id = ?'];
       const values = [actor.workspaceId];
