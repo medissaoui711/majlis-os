@@ -336,7 +336,7 @@ export function createCrmStore(getDatabase, persist) {
     updateLead({ actor, leadId, expectedVersion, changes, idempotency, auditId }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
-        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId)) {
           throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
         }
         if (lead.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The lead has changed since it was loaded.');
@@ -363,7 +363,7 @@ export function createCrmStore(getDatabase, persist) {
     transitionLead({ actor, leadId, expectedVersion, toStatus, reason, qualificationOutcome, disqualificationReason, nextFollowUpAt, idempotency, auditId }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
-        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId)) {
           throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
         }
         if (lead.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The lead has changed since it was loaded.');
@@ -561,7 +561,7 @@ export function createCrmStore(getDatabase, persist) {
     linkLeadContact({ actor, leadId, contactId, relationshipType, isPrimary, idempotency, auditId, relationshipId }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
-        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId)) {
           throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
         }
         const contact = queryOne(database, 'SELECT id FROM contacts WHERE workspace_id = ? AND id = ?', [actor.workspaceId, contactId]);
@@ -585,7 +585,7 @@ export function createCrmStore(getDatabase, persist) {
     unlinkLeadContact({ actor, leadId, contactId, reason, idempotency, auditId }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
-        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId)) {
           throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
         }
         const link = queryOne(database, 'SELECT * FROM lead_contacts WHERE workspace_id = ? AND lead_id = ? AND contact_id = ? AND ended_at IS NULL', [actor.workspaceId, leadId, contactId]);
