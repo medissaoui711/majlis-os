@@ -149,7 +149,7 @@ export function createCrmStore(getDatabase, persist) {
         SELECT u.id AS user_id, u.email, u.normalized_email, u.display_name,
                u.password_hash, u.status AS user_status,
                wm.workspace_id, wm.role, wm.status AS membership_status,
-               obs.security_generation_mirror
+               obs.security_generation_mirror, obs.pending_recovery_operation_id
         FROM users AS u
         INNER JOIN workspace_memberships AS wm ON wm.user_id = u.id
         INNER JOIN agency_workspaces AS w ON w.id = wm.workspace_id
@@ -174,7 +174,7 @@ export function createCrmStore(getDatabase, persist) {
                s.security_generation, s.expires_at, s.revoked_at, s.last_seen_at,
                u.email, u.display_name, u.status AS user_status,
                wm.workspace_id, wm.role, wm.status AS membership_status,
-               obs.security_generation_mirror, w.status AS workspace_status
+               obs.security_generation_mirror, obs.pending_recovery_operation_id, w.status AS workspace_status
         FROM auth_sessions AS s
         INNER JOIN users AS u ON u.id = s.user_id
         INNER JOIN workspace_memberships AS wm ON wm.user_id = s.user_id
@@ -650,6 +650,85 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    getOwnerRecoveryState() {
+      return queryOne(getDatabase(), `
+        SELECT obs.*, wm.user_id AS owner_user_id, u.status AS owner_status
+        FROM owner_bootstrap_state obs
+        LEFT JOIN workspace_memberships wm
+          ON wm.workspace_id = obs.workspace_id AND wm.role = 'agency_owner'
+        LEFT JOIN users u ON u.id = wm.user_id
+        WHERE obs.id = 1
+      `);
+    },
+
+    prepareOwnerRecovery({ operationId, secretHash, now, auditId, backupHash }) {
+      return withTransaction(getDatabase, persist, (database) => {
+        const state = queryOne(database, 'SELECT * FROM owner_bootstrap_state WHERE id = 1');
+        if (!state || !state.completed_at || !state.completed_by_user_id) {
+          throw crmError(409, 'OWNER_BOOTSTRAP_INCOMPLETE', 'Owner bootstrap has not been completed.');
+        }
+        if (state.pending_recovery_operation_id) {
+          if (state.pending_recovery_operation_id !== operationId) {
+            throw crmError(409, 'RECOVERY_ALREADY_PENDING', 'A previous owner recovery operation must be resumed first.');
+          }
+          return { generation: state.pending_recovery_generation, resumed: true, workspaceId: state.workspace_id, ownerUserId: state.completed_by_user_id };
+        }
+        if (state.recovery_secret_hash !== secretHash || state.recovery_secret_used_at
+          || state.recovery_secret_generation !== state.security_generation_mirror
+          || !state.recovery_secret_expires_at || Date.parse(state.recovery_secret_expires_at) <= Date.parse(now)) {
+          throw crmError(403, 'RECOVERY_SECRET_INVALID', 'The recovery secret is invalid, expired, or already used.');
+        }
+        const generation = state.security_generation_mirror + 1;
+        database.run(`
+          UPDATE owner_bootstrap_state
+          SET pending_recovery_operation_id = ?, pending_recovery_generation = ?
+          WHERE id = 1 AND pending_recovery_operation_id IS NULL
+        `, [operationId, generation]);
+        database.run(`
+          INSERT INTO audit_events (id,workspace_id,actor_user_id,actor_type,action,entity_type,entity_id,after_json,reason,occurred_at)
+          VALUES (?,?,?,'local_admin','owner.recovery.started','owner_bootstrap',?,?,'Offline owner recovery prepared',?)
+        `, [auditId, state.workspace_id, state.completed_by_user_id, String(state.id), JSON.stringify({ operationId, generation, backupHash }), now]);
+        return { generation, resumed: false, workspaceId: state.workspace_id, ownerUserId: state.completed_by_user_id };
+      });
+    },
+
+    completeOwnerRecovery({ operationId, generation, newPasswordHash, newRecoverySecretHash, newRecoverySecretExpiresAt, now, auditId, backupHash }) {
+      return withTransaction(getDatabase, persist, (database) => {
+        const state = queryOne(database, 'SELECT * FROM owner_bootstrap_state WHERE id = 1');
+        if (!state || state.pending_recovery_operation_id !== operationId
+          || state.pending_recovery_generation !== generation
+          || generation !== state.security_generation_mirror + 1) {
+          throw crmError(409, 'RECOVERY_OPERATION_MISMATCH', 'The pending recovery operation does not match the security state.');
+        }
+        const owner = queryOne(database, `
+          SELECT user_id FROM workspace_memberships
+          WHERE workspace_id = ? AND role = 'agency_owner' AND status = 'active'
+          ORDER BY rowid LIMIT 1
+        `, [state.workspace_id]);
+        if (!owner) throw crmError(409, 'OWNER_MEMBERSHIP_MISSING', 'The active Agency Owner membership is missing.');
+        database.run('UPDATE users SET password_hash = ?,updated_at = ? WHERE id = ?', [newPasswordHash, now, owner.user_id]);
+        database.run('UPDATE auth_sessions SET revoked_at = ?,version = version + 1 WHERE user_id = ? AND revoked_at IS NULL', [now, owner.user_id]);
+        database.run(`
+          UPDATE owner_bootstrap_state
+          SET recovery_secret_hash = ?,recovery_secret_generation = ?,
+              recovery_secret_used_at = ?,recovery_secret_expires_at = ?,
+              security_generation_mirror = ?,last_recovery_operation_id = ?,
+              pending_recovery_operation_id = NULL,pending_recovery_generation = NULL
+          WHERE id = 1
+        `, [newRecoverySecretHash, generation, now, newRecoverySecretExpiresAt, generation, operationId]);
+        database.run(`
+          INSERT INTO audit_events (id,workspace_id,actor_user_id,actor_type,action,entity_type,entity_id,before_json,after_json,reason,correlation_id,occurred_at)
+          VALUES (?,?,?,'local_admin','owner.recovery.completed','owner_bootstrap',?,?,?,?,?,?)
+        `, [
+          auditId, state.workspace_id, owner.user_id, String(state.id),
+          JSON.stringify({ securityGeneration: state.security_generation_mirror }),
+          JSON.stringify({ securityGeneration: generation, sessionsRevoked: true, backupHash }),
+          'Offline owner recovery completed', operationId, now,
+        ]);
+        return { workspaceId: state.workspace_id, ownerUserId: owner.user_id, generation };
+      });
+    },
+
     bootstrapOwner(owner, recovery) {
       return withTransaction(getDatabase, persist, (database) => {
         const state = queryOne(database, 'SELECT completed_at FROM owner_bootstrap_state WHERE id = 1');
@@ -670,7 +749,8 @@ export function createCrmStore(getDatabase, persist) {
           SET completed_at = ?, completed_by_user_id = ?,
               recovery_secret_hash = ?, recovery_secret_generation = ?,
               recovery_secret_used_at = NULL, recovery_secret_expires_at = ?,
-              security_generation_mirror = ?, last_recovery_operation_id = NULL
+              security_generation_mirror = ?, last_recovery_operation_id = NULL,
+              pending_recovery_operation_id = NULL, pending_recovery_generation = NULL
           WHERE id = 1 AND completed_at IS NULL
         `, [
           owner.at, owner.userId, recovery.secretHash, recovery.generation,
