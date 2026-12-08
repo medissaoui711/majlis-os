@@ -5,6 +5,7 @@
   "securityCouncil": "مجلس الأمن", "marketingCouncil": "مجلس التسويق",
   "securitySubtitle": "راجع وناقش واتخذ القرار مع خبراء الأمن.", "marketingSubtitle": "نسّق خبراء التسويق في مساحة عمل واحدة.",
   "newReview": "مراجعة جديدة", "councilSize": "حجم المجلس", "specialists": "مختصين",
+  "activeCouncilMember": "عضو المجلس النشط", "seat": "المقعد", "of": "من",
   "chiefIsMember": "الرئيس محسوب ضمن أعضاء المجلس.", "governance": "الحوكمة", "chiefDecision": "قرارات بقيادة الرئيس",
   "governanceDescription": "يقيّم المختصون الأدلة ويحسم الرئيس الاختلافات.",
   "reviewGate": "بوابة المراجعة", "humanApproval": "موافقة بشرية", "gateDescription": "تُراجع أنت كل إجراء حساس قبل تنفيذه.",
