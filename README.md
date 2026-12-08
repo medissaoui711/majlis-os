@@ -39,7 +39,7 @@ Configure these environment variables before the first start:
 | `PORT` | Optional. Defaults to `4181`. |
 | `MAJLIS_RECOVERY_SECRET_TTL_HOURS` | Optional. Recovery-secret lifetime; defaults to 72 hours. |
 
-The anchor path and key must remain stable across restarts. If the anchor is missing, invalid, on the same volume as SQLite, or inconsistent with the database generation, authenticated CRM access fails closed.
+The anchor path and key must remain stable across restarts. Generate a key with `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` and store it in the host's protected secret store. If the anchor is missing, invalid, on the same volume as SQLite, or inconsistent with the database generation, authenticated CRM access fails closed. On Windows, place the anchor on a volume separate from the SQLite data volume (for example, use `E:\\MajlisOS\\Security\\anchor.json` only when the database resides on another volume).
 
 With the server stopped, initialize the first Agency Owner:
 
@@ -69,6 +69,18 @@ For a production asset build:
 
 ```bash
 npm run build
+```
+
+Then set `NODE_ENV=production` in the process environment before starting the server. PowerShell:
+
+```powershell
+$env:NODE_ENV = 'production'
+npm start
+```
+
+Bash:
+
+```bash
 NODE_ENV=production npm start
 ```
 
