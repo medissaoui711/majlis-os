@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 function queryOne(database, sql, parameters = []) {
   const statement = database.prepare(sql);
   try {
@@ -66,7 +67,7 @@ function mapLead(row) {
 
 function idempotentMutation(getDatabase, persist, meta, operation) {
   if (typeof meta.key !== 'string' || meta.key.length < 16 || meta.key.length > 128
-    || !/^[\\x21-\\x7e]+$/.test(meta.key)) {
+    || [...meta.key].some((character) => character.charCodeAt(0) < 33 || character.charCodeAt(0) > 126)) {
     throw crmError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'A valid Idempotency-Key header is required.');
   }
   if (typeof meta.requestHash !== 'string' || !/^[a-f0-9]{64}$/.test(meta.requestHash)) {
@@ -90,7 +91,7 @@ function idempotentMutation(getDatabase, persist, meta, operation) {
     }
 
     const now = meta.now;
-    const recordId = meta.id || crypto.randomUUID();
+    const recordId = meta.id || randomUUID();
     database.run(`
       INSERT INTO idempotency_records (
         id,workspace_id,actor_user_id,http_method,normalized_route,key,request_hash,
