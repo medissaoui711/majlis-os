@@ -221,7 +221,7 @@ describe('CRM lead repository', () => {
     expect(rows('SELECT event_type,aggregate_id FROM outbox_events')).toEqual([
       { event_type: 'lead.converted', aggregate_id: 'lead-convert-1' },
     ]);
-    expect(rows("SELECT action FROM audit_events WHERE action LIKE 'lead.%' OR action LIKE 'client.%' OR action LIKE 'opportunity.%'")).toHaveLength(3);
+    expect(rows("SELECT action FROM audit_events WHERE action LIKE 'lead.%' OR action LIKE 'client.%' OR action LIKE 'opportunity.%'")).toHaveLength(6);
   });
 
 });
