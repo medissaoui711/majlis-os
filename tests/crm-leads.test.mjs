@@ -217,7 +217,7 @@ describe('CRM lead repository', () => {
     expect(converted.status).toBe(200);
     expect(converted.body.data.lead.status).toBe('converted');
     expect(converted.body.data.client.id).toBe('client-convert-1');
-    expect(converted.body.data.opportunity.stage).toBe('discovery');
+    expect(converted.body.data.opportunity.stageKey).toBe('discovery');
     expect(rows('SELECT client_id,contact_id,is_primary FROM client_contacts')).toEqual([
       { client_id: 'client-convert-1', contact_id: 'contact-convert-1', is_primary: 1 },
     ]);
