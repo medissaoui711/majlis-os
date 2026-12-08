@@ -114,7 +114,7 @@ Conversion is one atomic server-side operation:
 10. Append audit events and stage history in the same transaction.
 11. Commit, then publish a post-commit event through a reliable outbox in a later implementation; do not broadcast an event before durable commit.
 
-A repeated request with the same idempotency key returns the original conversion result. A repeated request with a different key must still fail safely because the lead is already converted.
+A repeated request with the same idempotency key returns the original conversion result. A repeated request with a different key must still fail safely because the lead is already converted. The normative key format, scope, request hashing, concurrency, replay, conflict, and retention contract for every write is defined in Section 8.1 and applies here.
 
 ### 4.3 Opportunity pipeline
 
@@ -289,7 +289,7 @@ Grant lifecycle and administration:
 4. Revocation is `DELETE /clients/{clientId}/access-grants/{grantId}` (soft revoke). The server records `revoked_by_user_id`, `revoked_at`, and reason; it never deletes the grant row. Revoke is idempotent; a repeated revoke returns the existing revoked state.
 5. Expiry is enforced at authorization time even if no background job has updated the row to `expired`. A maintenance task may mark expired rows for reporting only; it is not part of authorization correctness.
 6. Grant changes take effect on the next request. Authorization is resolved from current persisted state; no stale session claim or UI state can preserve revoked access.
-7. A grant cannot be issued by a user to themselves unless an owner separately authorizes that exact grant; v1 safe default is to reject self-grant.
+7. Self-grants are rejected for every role, including the owner; owner workspace authority does not require a client grant.
 
 Every request resolves a trusted principal from the server session, then a trusted workspace membership, then current active `client_access_grants`. `allowedClientIds` is calculated server-side for the requested operation and required scope; it is never accepted from a request, token payload, UI, or client cache. Client IDs in URL/body are selectors only; the server intersects them with current grants. Missing identity, membership, grant, scope, or valid grant period yields deny.
 
@@ -310,6 +310,8 @@ Legend: **A** = all workspace records; **S** = assigned/scoped records only; **G
 | Change opportunity stage | A | S/A only if delegated | S except owner-only terminal approval | — | — |
 | Read audit events | A | S only if delegated | own actions/scoped | own client-visible events only | — |
 | Manage workspace users/roles | M | — | — | — | — |
+| Create/revoke client access grants | Owner only | — | — | — | — |
+| Run first-owner bootstrap/recovery | Local host operator only, offline CLI; not an API permission | — | — | — | — |
 
 The exact operator delegation model and whether sales may mark a deal won are **DECISION REQUIRED**. Safe default: only agency owner may finalize `won`; sales may request the transition.
 
@@ -537,7 +539,7 @@ These requirements are design gates, not evidence that backup/restore is already
 
 ## 12. Acceptance-test specification for ITRB
 
-These are required tests for a later implementation; none is claimed as run. The original 28 scenarios are retained; CRM-A29–CRM-A43 close the additional ITRB findings.
+These are required tests for a later implementation; none is claimed as run. The original 28 scenarios are retained; CRM-A29–CRM-A46 add the ITRB grant, bootstrap/recovery, API, and Activity coverage.
 
 | ID | Scenario | Expected result |
 |---|---|---|
