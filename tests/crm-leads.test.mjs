@@ -245,4 +245,21 @@ describe('CRM lead repository', () => {
     })).toThrow(/no longer available to this actor/);
   });
 
+
+  it('allows an Idempotency-Key to be reused only after its retention window expires', () => {
+    const payload = { companyName: 'Expired Key Studio', source: 'referral' };
+    const idempotency = meta('lead-expired-key-0001', '/leads');
+    const first = store.createLead({
+      actor: salesActor, payload, idempotency,
+      ids: { leadId: 'lead-expired-first', contactId: 'contact-expired-first', leadContactId: 'link-expired-first', auditId: 'audit-expired-first' },
+    });
+    run("UPDATE idempotency_records SET expires_at = '2026-01-01T00:00:00.000Z' WHERE idempotency_key = ?", [idempotency.key]);
+    const second = store.createLead({
+      actor: salesActor, payload, idempotency,
+      ids: { leadId: 'lead-expired-second', contactId: 'contact-expired-second', leadContactId: 'link-expired-second', auditId: 'audit-expired-second' },
+    });
+    expect(first.body.data.lead.id).not.toBe(second.body.data.lead.id);
+    expect(rows('SELECT id FROM leads WHERE company_name = ?', ['Expired Key Studio'])).toHaveLength(2);
+  });
+
 });
