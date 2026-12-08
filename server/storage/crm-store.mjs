@@ -1270,9 +1270,9 @@ export function createCrmStore(getDatabase, persist) {
 
     authorizeIdempotencyReplay({ actor, route, response, now }) {
       const database = getDatabase();
-      const leadMatch = route.match(/^\\/leads\\/([^/]+)/);
+      const leadIdFromRoute = route.startsWith('/leads/') ? route.split('/')[2] : null;
       if (route === '/leads' || leadMatch) {
-        const leadId = response?.data?.lead?.id || leadMatch?.[1];
+        const leadId = response?.data?.lead?.id || leadIdFromRoute;
         if (!leadId) return false;
         const lead = queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
         if (!lead) return false;
@@ -1297,16 +1297,16 @@ export function createCrmStore(getDatabase, persist) {
         return owner || assigned;
       }
       if (route === '/clients' || route === '/contacts' || route.startsWith('/workspace/members/')
-        || /^\\/clients\\/[^/]+\\/access-grants/.test(route)) return actor.role === 'agency_owner';
-      const clientMatch = route.match(/^\\/clients\\/([^/]+)/);
-      if (clientMatch) {
+        || (route.startsWith('/clients/') && route.includes('/access-grants'))) return actor.role === 'agency_owner';
+      const clientIdFromRoute = route.startsWith('/clients/') ? route.split('/')[2] : null;
+      if (clientIdFromRoute) {
         if (actor.role === 'agency_owner') return true;
-        const clientId = clientMatch[1];
+        const clientId = clientIdFromRoute;
         if (route.includes('/contacts')) return hasClientGrant(database, actor.workspaceId, clientId, actor.actorId, ['contact.link'], now);
         return hasClientGrant(database, actor.workspaceId, clientId, actor.actorId, ['client.update_profile'], now);
       }
       if (route.startsWith('/activities')) {
-        const activityId = response?.data?.activity?.id || response?.data?.activityId || route.match(/^\\/activities\\/([^/]+)/)?.[1];
+        const activityId = response?.data?.activity?.id || response?.data?.activityId || (route.startsWith('/activities/') ? route.split('/')[2] : null);
         if (!activityId) return false;
         const activity = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
         if (!activity || (activity.contact_id && !hasCurrentClientContact(database, actor.workspaceId, activity.context_client_id, activity.contact_id))) return false;
