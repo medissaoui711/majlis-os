@@ -703,19 +703,64 @@ Grant integrity indexes/constraints required at implementation: composite foreig
 - Document that sql.js is an in-memory SQLite engine persisted by whole-file export; do not claim WAL behavior unless the storage engine is changed and tested.
 - Evaluate database growth and full-export cost before high-volume production use.
 
+
 ## 11. Backup, restore, and recovery requirements
 
-These requirements are design gates, not evidence that backup/restore is already operational.
+These are normative design requirements, not evidence that backup/restore is already operational.
 
-1. Backup must capture a consistent database snapshot while the application owns the process lock.
-2. Backup output must be written to a temporary file, fsynced, atomically renamed, and accompanied by a manifest containing timestamp, application commit, schema version, byte size, and SHA-256.
-3. Backup retention must be configurable and documented; at least one copy must be stored outside the primary data directory.
-4. Backup integrity must be verified by reopening the copy and running SQLite integrity and foreign-key checks.
-5. Restore must be rehearsed against an isolated copy, never first tested against the only live database.
-6. A restore drill must record source backup hash, restored database hash, migration state, integrity results, and sample record counts.
-7. Define target RPO/RTO with the owner before production readiness. No numerical RPO/RTO is invented in this design.
-8. Recovery must preserve audit history and idempotency safety; replaying a conversion request after restore must not create a second client.
-9. Windows-specific backup, file-lock, rename, and synchronization behavior remains unverified and is a separate open evidence item.
+### 11.1 SQLite backup and restore controls
+
+1. Backup captures a consistent SQLite snapshot while the application owns the exclusive process lock. Record DB path, byte size, schema version, application commit, creation timestamp, and SHA-256 in a signed/controlled manifest.
+2. Write to a temporary file, fsync file and containing directory where supported, then atomically rename. At least one verified copy must be outside the primary database directory and outside the ordinary backup rotation set used for the security anchor.
+3. Verify every backup by reopening a copy and running PRAGMA integrity_check, PRAGMA foreign_key_check, migration/schema assertions, and sample row-count checks. Record raw output and exit code.
+4. Restore only into an isolated path. Never overwrite the only live database as the first restore test. Record source hash, restored hash, schema version, migration state, integrity results, sample counts, and operator identity.
+5. Define numerical RPO/RTO with the Agency Owner before production readiness; none is invented here.
+6. Restore operations require an explicit maintenance window, exclusive process lock, validated source manifest, and a security-anchor comparison before the restored DB can serve authenticated traffic.
+7. A restored database with security generation lower than the authoritative external anchor is quarantined. It must not accept authenticated traffic or allow login/recovery using state from the stale DB until reconciliation completes.
+
+### 11.2 Monotonic security anchor and owner recovery protocol
+
+**Threat:** restoring an SQLite backup created before a successful owner recovery could resurrect a previously consumed recovery secret and restore session rows whose revocation state predates the recovery. A security generation stored only in SQLite is insufficient because restoring the file also rolls that value back.
+
+**Required design:** a monotonic security anchor MUST exist outside the SQLite database and outside every backup/snapshot rollback domain that can restore the SQLite file. The anchor is a separate trust domain, not a normal database table and not included in SQLite backup. Preferred implementation is a hardware-backed monotonic counter (for example, TPM-backed NV state) with OS access controls. If the deployment cannot provide a hardware monotonic anchor, it must use a separately held, independently protected signed checkpoint maintained by the Agency Owner/offline administrator; the application must fail closed if it cannot prove that checkpoint is current. A normal file copied alongside SQLite or stored in the same restorable volume is not an acceptable anchor. Exact platform adapter and key custody require a separate security ADR before implementation.
+
+Anchor state minimally contains:
+- installation/workspace identity;
+- monotonically increasing integer security_generation;
+- last committed recovery operation ID;
+- anchor update timestamp and integrity/authenticity proof.
+
+Each session row and recovery-secret record is bound to a security_generation. A session is valid only when its generation equals the authoritative anchor generation, it is not revoked, and it is unexpired. A recovery secret is valid only when its generation equals the anchor generation and it is unused/unexpired. The secret hash alone never overrides a generation mismatch.
+
+**Recovery protocol (two-phase, fail-closed):**
+
+1. Acquire exclusive application/process lock; stop or reject all authenticated requests; verify SQLite integrity and a pre-recovery backup.
+2. Verify the current recovery secret against the DB record and confirm its generation equals the external anchor.
+3. Generate a unique recovery operation ID. Atomically advance the external anchor generation by exactly one and persist the operation ID. This invalidates every old session and every recovery secret from the previous generation, even if the process crashes before SQLite commit.
+4. In one SQLite transaction: rotate the Owner password hash; set all sessions revoked; set the consumed recovery secret used; create a new one-time recovery secret bound to the new generation; update the DB generation mirror; append recovery audit event and recovery operation record. Commit.
+5. Display the new recovery secret once on the local TTY only; never log it. Verify SQLite generation mirror equals the anchor and run integrity/foreign-key checks.
+6. If the process crashes after step 3 but before step 4, all prior sessions/secrets remain invalid because their generation is stale. The application remains locked in recovery-pending mode. Resume only the same recovery operation ID under host control; do not decrement/reset the anchor. If the DB transaction cannot be completed, restore only a pre-recovery backup into quarantine, then reconcile forward to the current anchor generation with a newly authorized break-glass operation. Never roll the anchor backwards.
+7. A restore of any backup whose DB generation is less than the anchor is quarantined. The old recovery secret may physically exist in that backup, but its generation is stale and cannot authenticate or recover. All sessions in that backup have stale generations and are invalid regardless of their persisted revoked_at fields. Before reopening, the owner/admin must complete forward reconciliation that rotates credentials, invalidates all pre-anchor sessions, consumes/replaces recovery material, records a restore/reconciliation audit event, and proves DB generation equals anchor.
+
+**Restore acceptance rule:** a database restore is not complete merely because SQLite integrity checks pass. Security-generation reconciliation is mandatory. If the anchor is unavailable, corrupt, lower than expected, or cannot be authenticated, deny all remote and local application sessions; require host-level break-glass review. There is no automatic fallback to the database generation.
+
+### 11.3 Audit and recovery event requirements
+
+Record append-only events: owner.bootstrap.started, owner.bootstrap.completed, owner.recovery.started, owner.recovery.anchor_advanced, owner.recovery.completed, owner.recovery.aborted, database.restore.started, database.restore.quarantined, database.restore.reconciled, and security.anchor.validation_failed. Include operation ID, old/new generation, actor type, host identity reference, timestamp, backup hash, and outcome. Never record password, recovery secret, token, or secret hash. Anchor advancement itself must be independently auditable outside the rollback-prone SQLite file.
+
+### 11.4 Operational evidence — explicitly separate from design and CI
+
+The following remain OPEN / NOT VERIFIED unless separate raw evidence is attached. This V0.3.0 document update and GitHub CI do not close them:
+
+| Operational item | Required evidence | Current status |
+|---|---|---|
+| Windows sync baseline | Local git status, git rev-parse HEAD, git rev-parse origin/main, and protected-file SHA-1 | OPEN — no current Windows evidence available in this task |
+| PID 11556 / Port 4181 | Current process ownership and listening-port output, with timestamp | OPEN — no current host process evidence available |
+| SQLite backup verification | Backup manifest, SHA-256, integrity/foreign-key output | OPEN — no backup artifact or verification output available |
+| Fast-forward sync to d00f80bd839f5c801cbb2f708d8973d04b06cc3c | Local and remote commit identities plus fast-forward result | OPEN — no current local sync evidence available |
+| Backup/restore integrity | Isolated restore output, source/restored hashes, row counts, generation reconciliation | OPEN — no restore drill evidence available |
+
+No operational result is inferred from the document commit, CI, or prior status text. The protected local file .local-preserve/councils.ts is outside this task and remains untouched.
 
 ## 12. Acceptance-test specification for ITRB
 
