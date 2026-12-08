@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { createReviewStore } from './storage/review-store.mjs';
 import { createSecurityAnchor } from './security/security-anchor.mjs';
 import { createAuthRouter } from './security/auth.mjs';
+import { createCrmRouter } from './crm/routes.mjs';
 
 const app = express();
 const server = createServer(app);
@@ -31,6 +32,7 @@ webSockets.on('connection', (socket) => {
 
 app.use(express.json({ limit: '32kb' }));
 app.use('/api/auth', createAuthRouter({ crmStore: reviewStore.crm, securityAnchor }));
+app.use('/api/crm', createCrmRouter({ crmStore: reviewStore.crm, securityAnchor }));
 app.get('/api/health', (_req, res) => res.json({ ok: true, app: 'majlis-os', team: { marketing: 8 }, storage: reviewStore.kind }));
 app.get('/api/councils', (_req, res) => res.json({
   marketing: ['Chief of Staff', 'Researcher', 'Strategist', 'Copywriter', 'Designer', 'Media Buyer', 'Sales', 'Support'],
