@@ -21,9 +21,16 @@ function validNullableText(value, max) {
 }
 
 function validUtcTimestamp(value) {
-  return value === null || (typeof value === 'string'
-    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
-    && Number.isFinite(Date.parse(value)));
+  if (value === null) return true;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString() === value;
+}
+
+function validDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(\`\${value}T00:00:00.000Z\`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 function canonicalize(value) {
@@ -180,7 +187,7 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
           && (typeof opportunity.currency !== 'string' || !/^[A-Z]{3}$/.test(opportunity.currency)))
         || (opportunity.amountMinor !== undefined && opportunity.amountMinor !== null && !opportunity.currency)
         || (opportunity.expectedCloseDate !== undefined && opportunity.expectedCloseDate !== null
-          && (typeof opportunity.expectedCloseDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(opportunity.expectedCloseDate)))) {
+          && (!validDate(opportunity.expectedCloseDate)))) {
         return res.status(400).json({ error: { code: 'INVALID_OPPORTUNITY', message: 'The initial opportunity payload is invalid.' } });
       }
     } else if (body.opportunity !== undefined) {
