@@ -164,7 +164,7 @@ export function createAuthRouter({ crmStore, securityAnchor }) {
     }
 
     const email = normalizeEmail(body.email);
-    const attemptKey = `${req.socket.remoteAddress || 'local'}:${email}`;
+    const attemptKey = req.socket.remoteAddress || 'local';
     if (recordAttempt(attemptKey, Date.now()) > 5) {
       return res.status(429).json({ error: { code: 'LOGIN_RATE_LIMITED', message: 'Too many login attempts. Try again later.' } });
     }
