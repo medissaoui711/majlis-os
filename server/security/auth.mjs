@@ -10,6 +10,10 @@ const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const DUMMY_HASH = 'scrypt$131072$8$1$AAAAAAAAAAAAAAAAAAAAAA$' + 'A'.repeat(86);
 const attempts = new Map();
 
+export function isValidEmail(value) {
+  return typeof value === 'string' && value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
 export function normalizeEmail(value) {
   return value.trim().normalize('NFKC').toLowerCase();
 }
