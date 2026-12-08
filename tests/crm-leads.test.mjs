@@ -227,4 +227,22 @@ describe('CRM lead repository', () => {
     expect(rows("SELECT action FROM audit_events WHERE action LIKE 'lead.%' OR action LIKE 'client.%' OR action LIKE 'opportunity.%'")).toHaveLength(6);
   });
 
+
+  it('rechecks record visibility before replaying an idempotent response', () => {
+    const payload = { companyName: 'Replay Visibility Studio', source: 'referral' };
+    const idempotency = meta('lead-create-visibility-0001', '/leads');
+    idempotency.reauthorizeReplay = (_database, response) => store.authorizeIdempotencyReplay({
+      actor: salesActor, route: '/leads', response, now: '2026-01-02T00:00:00.000Z',
+    });
+    const created = store.createLead({
+      actor: salesActor, payload, idempotency,
+      ids: { leadId: 'lead-visibility-1', contactId: 'contact-unused', leadContactId: 'link-unused', auditId: 'audit-visibility' },
+    });
+    run('UPDATE leads SET owner_user_id = ? WHERE id = ?', [otherSalesId, created.body.data.lead.id]);
+    expect(() => store.createLead({
+      actor: salesActor, payload, idempotency,
+      ids: { leadId: 'unused-lead', contactId: 'unused-contact', leadContactId: 'unused-link', auditId: 'unused-audit' },
+    })).toThrow(/no longer available to this actor/);
+  });
+
 });
