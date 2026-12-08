@@ -443,6 +443,108 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
     }
   }
 
+  async function openLead(lead: Lead) {
+    setError(''); setDuplicateResult(null);
+    try {
+      const response = await fetch(`/api/crm/leads/${lead.id}`, { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, ar ? 'تعذر تحميل تفاصيل العميل المحتمل.' : 'Unable to load lead details.'));
+      const detail = data.data.lead as LeadDetail;
+      setSelectedLead(detail);
+      setTransitionTo(detail.status === 'new' ? 'qualifying' : detail.status === 'nurture' ? 'qualifying' : detail.status === 'qualifying' ? 'qualified' : 'nurture');
+      setClientName(detail.companyName);
+      setOpportunityName(`${detail.companyName} — Initial opportunity`);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load lead details.'); }
+  }
+
+  async function refreshSelectedLead(leadId: string) {
+    await loadLeads();
+    const response = await fetch(`/api/crm/leads/${leadId}`, { credentials: 'same-origin', cache: 'no-store' });
+    const data = await response.json();
+    if (!response.ok) throw new Error(errorMessage(data, 'Unable to refresh lead details.'));
+    setSelectedLead(data.data.lead as LeadDetail);
+  }
+
+  async function transitionSelectedLead(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedLead) return;
+    setError(''); setNotice('');
+    const body: Record<string, string> = { toStatus: transitionTo, reason: transitionReason };
+    if (transitionTo === 'qualified') body.qualificationOutcome = qualificationOutcome;
+    if (transitionTo === 'disqualified') body.disqualificationReason = disqualificationReason;
+    if (transitionTo === 'nurture' && nextFollowUpAt) body.nextFollowUpAt = new Date(nextFollowUpAt).toISOString();
+    try {
+      const response = await fetch(`/api/crm/leads/${selectedLead.id}/transitions`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID(), 'If-Match': `"${selectedLead.version}"` },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to transition lead.'));
+      setTransitionReason(''); setQualificationOutcome(''); setDisqualificationReason(''); setNextFollowUpAt('');
+      setNotice(ar ? 'تم تحديث حالة العميل المحتمل.' : 'Lead status updated.');
+      await refreshSelectedLead(selectedLead.id);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to transition lead.'); }
+  }
+
+  async function convertSelectedLead(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedLead) return;
+    setError(''); setNotice('');
+    const createOpportunity = opportunityName.trim().length > 0;
+    try {
+      const response = await fetch(`/api/crm/leads/${selectedLead.id}/convert`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          client: { name: clientName },
+          createInitialOpportunity: createOpportunity,
+          ...(createOpportunity ? { opportunity: { name: opportunityName, stage: 'discovery' } } : {}),
+          reason: conversionReason,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to convert lead.'));
+      setNotice(ar ? 'تم تحويل العميل المحتمل إلى عميل.' : 'Lead converted to client.');
+      setConversionReason('');
+      await refreshSelectedLead(selectedLead.id);
+      setSection('clients');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to convert lead.'); }
+  }
+
+  async function assignSelectedLead(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedLead) return;
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/leads/${selectedLead.id}/assignment`, {
+        method: 'PATCH', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID(), 'If-Match': `"${selectedLead.version}"` },
+        body: JSON.stringify({ assigneeUserId, reason: assignmentReason }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to reassign lead.'));
+      setAssigneeUserId(''); setAssignmentReason('');
+      setNotice(ar ? 'تم تحديث المسؤول عن العميل المحتمل.' : 'Lead assignment updated.');
+      await refreshSelectedLead(selectedLead.id);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to reassign lead.'); }
+  }
+
+  async function checkSelectedLeadDuplicates() {
+    if (!selectedLead) return;
+    setError(''); setDuplicateResult(null);
+    try {
+      const response = await fetch(`/api/crm/leads/${selectedLead.id}/duplicate-check`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: '{}',
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to check duplicates.'));
+      setDuplicateResult(data.data);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to check duplicates.'); }
+  }
+
   const statusLabel: Record<string, string> = ar
     ? { new: 'جديد', qualifying: 'قيد التأهيل', qualified: 'مؤهل', nurture: 'متابعة لاحقة', disqualified: 'غير مناسب', converted: 'تحول إلى عميل' }
     : { new: 'New', qualifying: 'Qualifying', qualified: 'Qualified', nurture: 'Nurture', disqualified: 'Disqualified', converted: 'Converted' };
