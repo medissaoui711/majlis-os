@@ -573,7 +573,7 @@ export function createCrmStore(getDatabase, persist) {
         return {
           status: 200,
           body: { data: { lead: mappedLead, client: mappedClient, opportunity: opportunity ? {
-            id: opportunity.id, name: opportunity.name, stage: opportunity.stage_key,
+            id: opportunity.id, name: opportunity.name, stageKey: opportunity.stage_key,
             amountMinor: opportunity.amount_minor, currency: opportunity.currency,
             expectedCloseDate: opportunity.expected_close_date,
           } : null } },
