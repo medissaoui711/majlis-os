@@ -122,6 +122,18 @@ function idempotentMutation(getDatabase, persist, meta, operation) {
   });
 }
 
+function hasClientGrant(database, workspaceId, clientId, userId, scopes, at) {
+  const placeholders = scopes.map(() => '?').join(',');
+  return Boolean(queryOne(database, `
+    SELECT 1 FROM client_access_grants
+    WHERE workspace_id = ? AND client_id = ? AND subject_user_id = ?
+      AND status = 'active' AND scope_key IN (${placeholders})
+      AND (starts_at IS NULL OR starts_at <= ?)
+      AND (expires_at IS NULL OR expires_at > ?)
+    LIMIT 1
+  `, [workspaceId, clientId, userId, ...scopes, at, at]));
+}
+
 function insertAudit(database, event) {
   database.run(`
     INSERT INTO audit_events (
