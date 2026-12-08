@@ -581,9 +581,40 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
         : leads.length ? <div className="crm-lead-list">{leads.map((lead) => <article className="crm-lead-row" key={lead.id}>
           <div><strong>{lead.companyName}</strong><small>{lead.source} · {new Date(lead.createdAt).toLocaleString()}</small>{lead.needSummary && <p>{lead.needSummary}</p>}</div>
           <span className={`crm-status crm-status-${lead.status}`}>{statusLabel[lead.status] || lead.status}</span>
+          <button className="button outline" type="button" onClick={() => void openLead(lead)}>{ar ? 'فتح' : 'Open'}</button>
         </article>)}</div>
         : <div className="reviews-empty">{ar ? 'لا توجد سجلات بعد.' : 'No leads yet.'}</div>}
     </section>
+    {selectedLead && <section className="panel crm-entity-panel">
+      <div className="panel-heading"><div><h2>{selectedLead.companyName}</h2><p>{selectedLead.status} · {selectedLead.ownerUserId}</p></div><button className="button outline" type="button" onClick={() => setSelectedLead(null)}>{ar ? 'إغلاق' : 'Close'}</button></div>
+      <p>{selectedLead.needSummary || (ar ? 'لا يوجد ملخص للاحتياج.' : 'No need summary provided.')}</p>
+      <div className="crm-detail-actions"><button className="button outline" type="button" onClick={() => void checkSelectedLeadDuplicates()}>{ar ? 'فحص التكرار' : 'Check duplicates'}</button></div>
+      <form className="intake-form crm-compact-form" onSubmit={transitionSelectedLead}>
+        <label>{ar ? 'الحالة التالية' : 'Next status'}<select value={transitionTo} onChange={(event) => setTransitionTo(event.target.value)}>
+          {(['qualifying','qualified','nurture','disqualified'] as const).filter((status) => status !== selectedLead.status).map((status) => <option key={status} value={status}>{status}</option>)}
+        </select></label>
+        {transitionTo === 'qualified' && <label>{ar ? 'نتيجة التأهيل' : 'Qualification outcome'}<input required maxLength={2000} value={qualificationOutcome} onChange={(event) => setQualificationOutcome(event.target.value)} /></label>}
+        {transitionTo === 'disqualified' && <label>{ar ? 'سبب الاستبعاد' : 'Disqualification reason'}<input required maxLength={1000} value={disqualificationReason} onChange={(event) => setDisqualificationReason(event.target.value)} /></label>}
+        {transitionTo === 'nurture' && <label>{ar ? 'موعد المتابعة' : 'Next follow-up'}<input type="datetime-local" value={nextFollowUpAt} onChange={(event) => setNextFollowUpAt(event.target.value)} /></label>}
+        <label>{ar ? 'سبب الانتقال' : 'Transition reason'}<input required maxLength={1000} value={transitionReason} onChange={(event) => setTransitionReason(event.target.value)} /></label>
+        <div className="intake-footer"><span>{ar ? 'يتطلب If-Match وتدقيقاً خادمياً' : 'Uses optimistic concurrency and server-side authorization'}</span><button className="button primary" type="submit">{ar ? 'تحديث الحالة' : 'Update status'}</button></div>
+      </form>
+      {selectedLead.status === 'qualified' && <form className="intake-form crm-compact-form" onSubmit={convertSelectedLead}>
+        <h3>{ar ? 'تحويل إلى عميل' : 'Convert to client'}</h3>
+        <label>{ar ? 'اسم العميل' : 'Client name'}<input required maxLength={200} value={clientName} onChange={(event) => setClientName(event.target.value)} /></label>
+        <label>{ar ? 'اسم الفرصة الأولية (اختياري)' : 'Initial opportunity name (optional)'}<input maxLength={200} value={opportunityName} onChange={(event) => setOpportunityName(event.target.value)} /></label>
+        <label>{ar ? 'سبب التحويل' : 'Conversion reason'}<input required maxLength={1000} value={conversionReason} onChange={(event) => setConversionReason(event.target.value)} /></label>
+        <div className="intake-footer"><span>{ar ? 'يتطلب صلاحية lead.convert' : 'Requires lead.convert permission'}</span><button className="button primary" type="submit">{ar ? 'تحويل العميل' : 'Convert lead'}</button></div>
+      </form>}
+      {user.role === 'agency_owner' && <form className="intake-form crm-compact-form" onSubmit={assignSelectedLead}>
+        <h3>{ar ? 'إعادة تعيين المسؤول' : 'Reassign lead'}</h3>
+        <label>{ar ? 'معرّف المستخدم المسؤول' : 'Assignee user ID'}<input required value={assigneeUserId} onChange={(event) => setAssigneeUserId(event.target.value)} /></label>
+        <label>{ar ? 'سبب إعادة التعيين' : 'Assignment reason'}<input required maxLength={1000} value={assignmentReason} onChange={(event) => setAssignmentReason(event.target.value)} /></label>
+        <div className="intake-footer"><span>{ar ? 'المالك فقط' : 'Agency Owner only'}</span><button className="button outline" type="submit">{ar ? 'إعادة التعيين' : 'Reassign'}</button></div>
+      </form>}
+      {selectedLead.contacts?.length > 0 && <div className="crm-client-detail"><h3>{ar ? 'جهات اتصال العميل المحتمل' : 'Lead contacts'}</h3>{selectedLead.contacts.map((contact) => <div className="crm-contact-row" key={contact.id}><strong>{contact.firstName} {contact.lastName}</strong><small>{contact.email || contact.phone || ''}</small></div>)}</div>}
+      {duplicateResult && <pre className="crm-duplicate-result">{JSON.stringify(duplicateResult, null, 2)}</pre>}
+    </section>}
     </> : section === 'clients' ? <ClientWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
       : section === 'contacts' ? <ContactWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
       : <OpportunityWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />}
