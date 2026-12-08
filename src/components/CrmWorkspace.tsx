@@ -56,6 +56,14 @@ export function LoginPanel({ locale, onLogin }: {
 }
 
 type Client = { id: string; name: string; websiteHost: string | null; status: string; activeContactCount: number };
+const LEAD_TRANSITIONS: Record<string, string[]> = {
+  new: ['qualifying','nurture','disqualified'],
+  qualifying: ['qualified','nurture','disqualified'],
+  qualified: ['nurture'],
+  nurture: ['qualifying','disqualified'],
+  disqualified: [],
+  converted: [],
+};
 type LeadDetail = Lead & {
   contacts: Contact[];
   qualificationOutcome?: string | null;
@@ -462,7 +470,9 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
     const response = await fetch(`/api/crm/leads/${leadId}`, { credentials: 'same-origin', cache: 'no-store' });
     const data = await response.json();
     if (!response.ok) throw new Error(errorMessage(data, 'Unable to refresh lead details.'));
-    setSelectedLead(data.data.lead as LeadDetail);
+    const refreshedLead = data.data.lead as LeadDetail;
+    setSelectedLead(refreshedLead);
+    setTransitionTo(LEAD_TRANSITIONS[refreshedLead.status]?.[0] || 'qualifying');
   }
 
   async function transitionSelectedLead(event: FormEvent<HTMLFormElement>) {
@@ -589,16 +599,16 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
       <div className="panel-heading"><div><h2>{selectedLead.companyName}</h2><p>{selectedLead.status} · {selectedLead.ownerUserId}</p></div><button className="button outline" type="button" onClick={() => setSelectedLead(null)}>{ar ? 'إغلاق' : 'Close'}</button></div>
       <p>{selectedLead.needSummary || (ar ? 'لا يوجد ملخص للاحتياج.' : 'No need summary provided.')}</p>
       <div className="crm-detail-actions"><button className="button outline" type="button" onClick={() => void checkSelectedLeadDuplicates()}>{ar ? 'فحص التكرار' : 'Check duplicates'}</button></div>
-      <form className="intake-form crm-compact-form" onSubmit={transitionSelectedLead}>
+      {(LEAD_TRANSITIONS[selectedLead.status] || []).length > 0 && <form className="intake-form crm-compact-form" onSubmit={transitionSelectedLead}>
         <label>{ar ? 'الحالة التالية' : 'Next status'}<select value={transitionTo} onChange={(event) => setTransitionTo(event.target.value)}>
-          {(['qualifying','qualified','nurture','disqualified'] as const).filter((status) => status !== selectedLead.status).map((status) => <option key={status} value={status}>{status}</option>)}
+          {(LEAD_TRANSITIONS[selectedLead.status] || []).map((status) => <option key={status} value={status}>{status}</option>)}
         </select></label>
         {transitionTo === 'qualified' && <label>{ar ? 'نتيجة التأهيل' : 'Qualification outcome'}<input required maxLength={2000} value={qualificationOutcome} onChange={(event) => setQualificationOutcome(event.target.value)} /></label>}
         {transitionTo === 'disqualified' && <label>{ar ? 'سبب الاستبعاد' : 'Disqualification reason'}<input required maxLength={1000} value={disqualificationReason} onChange={(event) => setDisqualificationReason(event.target.value)} /></label>}
         {transitionTo === 'nurture' && <label>{ar ? 'موعد المتابعة' : 'Next follow-up'}<input type="datetime-local" value={nextFollowUpAt} onChange={(event) => setNextFollowUpAt(event.target.value)} /></label>}
         <label>{ar ? 'سبب الانتقال' : 'Transition reason'}<input required maxLength={1000} value={transitionReason} onChange={(event) => setTransitionReason(event.target.value)} /></label>
         <div className="intake-footer"><span>{ar ? 'يتطلب If-Match وتدقيقاً خادمياً' : 'Uses optimistic concurrency and server-side authorization'}</span><button className="button primary" type="submit">{ar ? 'تحديث الحالة' : 'Update status'}</button></div>
-      </form>
+      </form>}
       {selectedLead.status === 'qualified' && <form className="intake-form crm-compact-form" onSubmit={convertSelectedLead}>
         <h3>{ar ? 'تحويل إلى عميل' : 'Convert to client'}</h3>
         <label>{ar ? 'اسم العميل' : 'Client name'}<input required maxLength={200} value={clientName} onChange={(event) => setClientName(event.target.value)} /></label>
