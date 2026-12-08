@@ -556,6 +556,10 @@ function ActivityPanel({ parent, csrfToken, locale }: { parent: ActivityParent; 
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [loading, setLoading] = useState(true);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editType, setEditType] = useState('note');
+  const [editSummary, setEditSummary] = useState('');
+  const [editDueAt, setEditDueAt] = useState('');
   const ar = locale === 'ar';
 
   const query = parent.type === 'contact'
@@ -593,6 +597,37 @@ function ActivityPanel({ parent, csrfToken, locale }: { parent: ActivityParent; 
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to create activity.'); }
   }
 
+  function beginEdit(activity: Activity) {
+    setEditingId(activity.id);
+    setEditType(activity.type);
+    setEditSummary(activity.summary);
+    if (activity.dueAt) {
+      const date = new Date(activity.dueAt);
+      date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+      setEditDueAt(date.toISOString().slice(0, 16));
+    } else setEditDueAt('');
+  }
+
+  async function updateActivity(event: FormEvent<HTMLFormElement>, activity: Activity) {
+    event.preventDefault();
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/activities/${activity.id}`, {
+        method: 'PATCH', credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken,
+          'Idempotency-Key': crypto.randomUUID(), 'If-Match': `\"${activity.version}\"`,
+        },
+        body: JSON.stringify({ type: editType, summary: editSummary, dueAt: editDueAt ? new Date(editDueAt).toISOString() : null }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to update activity.'));
+      setEditingId(null);
+      setNotice(ar ? 'تم تحديث النشاط.' : 'Activity updated.');
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to update activity.'); }
+  }
+
   async function completeActivity(activity: Activity) {
     setError(''); setNotice('');
     try {
@@ -619,8 +654,15 @@ function ActivityPanel({ parent, csrfToken, locale }: { parent: ActivityParent; 
       <div className="intake-footer"><span>{ar ? 'يتطلب activity.create' : 'Requires activity.create'}</span><button className="button outline" type="submit">{ar ? 'إضافة نشاط' : 'Add activity'}</button></div>
     </form>
     {loading ? <small>{ar ? 'جارٍ تحميل الأنشطة…' : 'Loading activities…'}</small> : activities.map((activity) => <div className="crm-contact-row" key={activity.id}>
-      <span><strong>{activity.type} · {activity.summary}</strong><small>{activity.dueAt ? new Date(activity.dueAt).toLocaleString() : (ar ? 'دون موعد' : 'No due date')} · {activity.completedAt ? (ar ? 'مكتمل' : 'Completed') : (ar ? 'مفتوح' : 'Open')}</small></span>
-      {!activity.completedAt && <button className="button outline" type="button" onClick={() => void completeActivity(activity)}>{ar ? 'إكمال' : 'Complete'}</button>}
+      {editingId === activity.id ? <form className="intake-form crm-compact-form" onSubmit={(event) => void updateActivity(event, activity)}>
+        <label>{ar ? 'نوع النشاط' : 'Activity type'}<select value={editType} onChange={(event) => setEditType(event.target.value)}>{['note','call','meeting','email_record','follow_up'].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
+        <label>{ar ? 'موعد الاستحقاق' : 'Due date'}<input type="datetime-local" value={editDueAt} onChange={(event) => setEditDueAt(event.target.value)} /></label>
+        <label>{ar ? 'الملخص' : 'Summary'}<textarea required maxLength={4000} value={editSummary} onChange={(event) => setEditSummary(event.target.value)} rows={2} /></label>
+        <div className="intake-footer"><button className="button outline" type="button" onClick={() => setEditingId(null)}>{ar ? 'إلغاء' : 'Cancel'}</button><button className="button primary" type="submit">{ar ? 'حفظ' : 'Save'}</button></div>
+      </form> : <>
+        <span><strong>{activity.type} · {activity.summary}</strong><small>{activity.dueAt ? new Date(activity.dueAt).toLocaleString() : (ar ? 'دون موعد' : 'No due date')} · {activity.completedAt ? (ar ? 'مكتمل' : 'Completed') : (ar ? 'مفتوح' : 'Open')}</small></span>
+        {!activity.completedAt && <><button className="button outline" type="button" onClick={() => beginEdit(activity)}>{ar ? 'تعديل' : 'Edit'}</button><button className="button outline" type="button" onClick={() => void completeActivity(activity)}>{ar ? 'إكمال' : 'Complete'}</button></>}
+      </>}
     </div>)}
     {error && <div className="notice error-notice" role="alert">{error}</div>}
     {notice && <div className="notice" role="status">{notice}</div>}
