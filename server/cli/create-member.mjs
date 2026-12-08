@@ -57,8 +57,8 @@ async function main() {
     const email = (await ask('New member email: ')).trim();
     if (!isValidEmail(email)) throw new Error('A valid email address is required.');
     const displayName = (await ask('Display name: ')).trim();
-    const role = (await ask('Role (chief_of_staff / sales / agency_operator / client_approver): ')).trim();
-    if (!['chief_of_staff','sales','agency_operator','client_approver'].includes(role)) {
+    const role = (await ask('Role (sales / agency_operator / client_approver / client_contributor): ')).trim();
+    if (!['sales','agency_operator','client_approver','client_contributor'].includes(role)) {
       throw new Error('Unsupported member role. Agency Owner cannot be created through member provisioning.');
     }
     const password = await readHidden('Initial password (12–128 characters): ');
