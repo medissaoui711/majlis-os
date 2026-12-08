@@ -253,7 +253,7 @@ describe('CRM lead repository', () => {
       actor: salesActor, payload, idempotency,
       ids: { leadId: 'lead-expired-first', contactId: 'contact-expired-first', leadContactId: 'link-expired-first', auditId: 'audit-expired-first' },
     });
-    run("UPDATE idempotency_records SET expires_at = '2026-01-01T00:00:00.000Z' WHERE idempotency_key = ?", [idempotency.key]);
+    run("UPDATE idempotency_records SET expires_at = '2026-01-01T00:00:00.000Z' WHERE key = ?", [idempotency.key]);
     const second = store.createLead({
       actor: salesActor, payload, idempotency,
       ids: { leadId: 'lead-expired-second', contactId: 'contact-expired-second', leadContactId: 'link-expired-second', auditId: 'audit-expired-second' },
