@@ -20,3 +20,28 @@
 .reviews-empty{padding:18px 0;text-align:center;color:var(--muted);font-size:10px}
 html[dir=rtl] .intake-form input,html[dir=rtl] .intake-form textarea{text-align:right}
 @media(max-width:650px){.intake-form{grid-template-columns:1fr}.intake-form label:nth-child(2),.intake-form label:nth-child(3){grid-column:auto}.intake-footer{grid-column:auto;align-items:flex-start;flex-direction:column}.intake-footer .button{width:100%}}
+
+
+.product-nav{display:flex;gap:7px;margin:0 0 16px;padding:0 0 10px;border-bottom:1px solid var(--line)}
+.product-nav-item{border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);padding:8px 13px;font:inherit;font-size:11px;font-weight:650;cursor:pointer}
+.product-nav-item:hover,.product-nav-item.active{background:var(--soft);border-color:var(--line);color:var(--ink)}
+.crm-login-panel{max-width:620px;margin:24px auto}
+.crm-login-form{grid-template-columns:1fr}
+.crm-login-form label{grid-column:auto!important}
+.crm-setup-hint{margin:14px 0 0;color:var(--muted);font-size:10px;line-height:1.7;overflow-wrap:anywhere}
+.crm-session{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:10px}
+.crm-dashboard .welcome-row{align-items:center}
+.crm-lead-list{display:flex;flex-direction:column}
+.crm-lead-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:13px 0;border-top:1px solid var(--line)}
+.crm-lead-row>div{min-width:0;display:flex;flex-direction:column;gap:5px}
+.crm-lead-row strong{font-size:12px;color:var(--ink)}
+.crm-lead-row small{font-size:9px;color:var(--muted)}
+.crm-lead-row p{margin:0;color:var(--muted);font-size:10px;line-height:1.5}
+.crm-status{flex:none;border-radius:10px;padding:5px 9px;background:var(--soft);color:var(--muted);font-size:9px;font-weight:650}
+.crm-status-qualified,.crm-status-converted{background:var(--green-soft);color:var(--green)}
+.crm-status-disqualified{background:#fbeceb;color:#a13b35}
+.crm-status-qualifying,.crm-status-nurture{background:#fff5dc;color:#8b661b}
+.crm-loading{padding:24px;color:var(--muted);font-size:11px}
+.crm-summary-field{grid-column:1/-1}
+.intake-form select{width:100%;border:1px solid var(--line);border-radius:8px;background:var(--soft);color:var(--ink);font:inherit;font-size:11px;padding:10px 11px;outline:none}
+@media(max-width:650px){.crm-session{align-items:flex-start;flex-direction:column}.crm-lead-row{align-items:flex-start;flex-direction:column}.crm-summary-field{grid-column:auto}}
