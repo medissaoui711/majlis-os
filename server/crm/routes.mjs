@@ -104,6 +104,59 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
   router.use((req, _res, next) => { req.crmStore = crmStore; next(); });
   router.use(createRequireAuth({ crmStore, securityAnchor }));
 
+  router.get('/audit-events', (req, res) => {
+    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    const entityType = req.query.entityType === undefined ? undefined : String(req.query.entityType);
+    const entityId = req.query.entityId === undefined ? undefined : String(req.query.entityId);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100
+      || (entityType !== undefined && (entityType.length < 1 || entityType.length > 80))
+      || (entityId !== undefined && (entityId.length < 1 || entityId.length > 80))) {
+      return res.status(400).json({ error: { code: 'INVALID_FILTER', message: 'Audit filters are invalid.' } });
+    }
+    try {
+      const events = crmStore.listAuditEvents({ actor: req.auth, entityType, entityId, limit });
+      return res.set('Cache-Control', 'no-store').json({ data: { events } });
+    } catch (error) { return sendError(res, error); }
+  });
+
+  router.post('/opportunities', requireCsrf, (req, res) => {
+    const body = req.body;
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    const stages = new Set(['qualification','discovery']);
+    const hasLead = typeof body?.leadId === 'string' && uuid.test(body.leadId);
+    const hasClient = typeof body?.clientId === 'string' && uuid.test(body.clientId);
+    if (!hasOnlyKeys(body, new Set(['leadId','clientId','name','stage','amountMinor','currency','expectedCloseDate','reason']))
+      || hasLead === hasClient
+      || (body.leadId !== undefined && !hasLead)
+      || (body.clientId !== undefined && !hasClient)
+      || !validText(body.name, 1, 200)
+      || !stages.has(body.stage)
+      || (body.amountMinor !== undefined && body.amountMinor !== null && (!Number.isSafeInteger(body.amountMinor) || body.amountMinor < 0))
+      || (body.currency !== undefined && body.currency !== null && (typeof body.currency !== 'string' || !/^[A-Z]{3}$/.test(body.currency) || !ISO_CURRENCY_CODES.has(body.currency)))
+      || (body.expectedCloseDate !== undefined && body.expectedCloseDate !== null && !validDateOnly(body.expectedCloseDate))
+      || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The opportunity creation payload is invalid.' } });
+    }
+    const amountMinor = body.amountMinor ?? null;
+    const currency = body.currency ?? null;
+    if ((amountMinor === null) !== (currency === null)) {
+      return res.status(422).json({ error: { code: 'INVALID_AMOUNT_CURRENCY', message: 'Amount and currency must be supplied together.' } });
+    }
+    try {
+      const result = crmStore.createOpportunity({
+        actor: req.auth,
+        payload: {
+          leadId: body.leadId, clientId: body.clientId, name: body.name.trim(),
+          stageKey: body.stage, amountMinor, currency,
+          expectedCloseDate: body.expectedCloseDate ?? null, reason: body.reason.trim(),
+        },
+        idempotency: idempotencyMeta(req, '/opportunities'),
+        ids: { opportunityId: randomUUID(), historyId: randomUUID(), auditId: randomUUID() },
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) { return sendError(res, error); }
+  });
+
   router.get('/opportunities', (req, res) => {
     const stageKey = req.query.stage === undefined ? undefined : String(req.query.stage);
     const validStages = new Set(['qualification','discovery','proposal','negotiation','won','lost']);
