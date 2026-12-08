@@ -43,7 +43,7 @@ function seedMember(id, email, role) {
 
 function meta(key, route, requestHash = 'a'.repeat(64)) {
   return {
-    workspaceId, actorId: salesId, method: 'POST', route, key,
+    workspaceId, actorId: salesId, role: 'sales', method: 'POST', route, key,
     requestHash, now: '2026-01-02T00:00:00.000Z',
   };
 }
