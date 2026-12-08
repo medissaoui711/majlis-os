@@ -1,7 +1,7 @@
 import initSqlJs from 'sql.js';
 import { createCrmStore } from './crm-store.mjs';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +11,35 @@ const MAX_REVIEWS = 200;
 const moduleDirectory = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
+
+
+function isPathWithin(parent, candidate) {
+  const relative = path.relative(parent, candidate);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+
+function writeAtomicFile(targetPath, bytes) {
+  const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
+  let descriptor;
+  try {
+    descriptor = openSync(temporaryPath, 'wx', 0o600);
+    writeFileSync(descriptor, bytes);
+    fsyncSync(descriptor);
+    closeSync(descriptor);
+    descriptor = undefined;
+    renameSync(temporaryPath, targetPath);
+    if (process.platform !== 'win32') {
+      const directoryDescriptor = openSync(path.dirname(targetPath), 'r');
+      try { fsyncSync(directoryDescriptor); } finally { closeSync(directoryDescriptor); }
+    }
+  } catch (error) {
+    if (descriptor !== undefined) closeSync(descriptor);
+    try { unlinkSync(temporaryPath); } catch (cleanupError) {
+      if (cleanupError.code !== 'ENOENT') throw cleanupError;
+    }
+    throw error;
+  }
+}
 
 function resolveDataDirectory() {
   if (process.env.MAJLIS_DATA_DIR?.trim()) return path.resolve(process.env.MAJLIS_DATA_DIR);
@@ -232,6 +261,43 @@ export async function createReviewStore() {
       kind: 'sqlite-local',
       databasePath,
       crm: crmStore,
+      backupTo(destinationPath) {
+        const destination = path.resolve(destinationPath);
+        const destinationDirectory = path.dirname(destination);
+        mkdirSync(destinationDirectory, { recursive: true, mode: 0o700 });
+        if (isPathWithin(dataDirectory, destination)) {
+          throw new Error('Backup destination must be outside the live SQLite data directory.');
+        }
+        if (statSync(destinationDirectory).dev === statSync(dataDirectory).dev) {
+          throw new Error('Backup destination must be on a separate filesystem/volume from the live SQLite database.');
+        }
+        const manifestPath = `${destination}.sha256`;
+        if (existsSync(destination) || existsSync(manifestPath)) {
+          throw new Error('Backup destination or checksum manifest already exists; refusing to overwrite.');
+        }
+        const bytes = Buffer.from(database.export());
+        const backupDatabase = new SQL.Database(new Uint8Array(bytes));
+        try {
+          const integrity = backupDatabase.exec('PRAGMA integrity_check');
+          if (integrity[0]?.values?.[0]?.[0] !== 'ok') throw new Error('Backup integrity_check failed.');
+          if (backupDatabase.exec('PRAGMA foreign_key_check').length) throw new Error('Backup contains foreign-key violations.');
+        } finally {
+          backupDatabase.close();
+        }
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        const createdAt = new Date().toISOString();
+        const manifest = `${sha256}  ${path.basename(destination)}\ncreated_at=${createdAt}\n`;
+        try {
+          writeAtomicFile(destination, bytes);
+          writeAtomicFile(manifestPath, Buffer.from(manifest, 'utf8'));
+        } catch (error) {
+          try { unlinkSync(destination); } catch (cleanupError) {
+            if (cleanupError.code !== 'ENOENT') throw cleanupError;
+          }
+          throw error;
+        }
+        return { path: destination, sha256, manifestPath, createdAt };
+      },
       listReviews() {
         return queryAll(database, 'SELECT * FROM reviews ORDER BY created_at DESC, rowid DESC').map(mapReview);
       },
