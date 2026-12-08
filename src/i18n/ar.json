@@ -1,6 +1,24 @@
 {
-  "standup": "اجتماع الصباح",
-  "approve": "موافقة",
-  "discard": "رفض",
-  "chief": "رئيس المجلس"
+  "standup": "الاجتماع اليومي", "approve": "موافقة", "discard": "رفض", "chief": "الرئيس",
+  "councilMembers": "أعضاء المجلس", "live": "مباشر", "connecting": "جارٍ الاتصال", "events": "أحداث",
+  "liveUpdates": "تحديثات مباشرة", "toggleTheme": "تبديل المظهر", "workspaceOverview": "المرحلة الأولى · نواة المجلس",
+  "securityCouncil": "مجلس الأمن", "marketingCouncil": "مجلس التسويق",
+  "securitySubtitle": "راجع وناقش واتخذ القرار مع خبراء الأمن.", "marketingSubtitle": "نسّق خبراء التسويق في مساحة عمل واحدة.",
+  "newReview": "مراجعة جديدة", "councilSize": "حجم المجلس", "specialists": "مختصين",
+  "chiefIsMember": "الرئيس محسوب ضمن أعضاء المجلس.", "governance": "الحوكمة", "chiefDecision": "قرارات بقيادة الرئيس",
+  "governanceDescription": "يقيّم المختصون الأدلة ويحسم الرئيس الاختلافات.",
+  "reviewGate": "بوابة المراجعة", "humanApproval": "موافقة بشرية", "gateDescription": "تُراجع أنت كل إجراء حساس قبل تنفيذه.",
+  "riskyActions": "الإجراءات الحساسة", "riskyActionsHint": "ينتظر كل إجراء مراجعتك قبل التنفيذ.",
+  "protected": "الموافقة مطلوبة", "downloadReport": "تنزيل تقرير", "downloadDetails": "حفظ التقرير المطلوب على هذا الجهاز.",
+  "purchaseService": "شراء خدمة", "purchaseDetails": "إتمام عملية الشراء الموضحة في هذا الطلب.",
+  "sendExternally": "إرسال معلومات إلى جهة خارجية", "sendDetails": "مشاركة المعلومات المحددة مع مستلم خارجي.",
+  "runCli": "تنفيذ أمر CLI", "cliDetails": "تشغيل الأمر في بيئة المشروع المحددة.",
+  "requestReview": "مراجعة", "approvedNotice": "تمت الموافقة. يمكن للجهة الطالبة المتابعة.", "discardedNotice": "تم الرفض. يجب على الجهة الطالبة التوقف.",
+  "activity": "النشاط المباشر", "realtimeActivity": "أحدث أحداث مساحة العمل", "readyForActivity": "مساحة العمل جاهزة",
+  "activityHint": "ستظهر أحداث المجلس المباشرة هنا.", "phaseOne": "المرحلة الأولى · نواة المجلس",
+  "phaseOneNote": "الاستلام والمراجعة المتخصصة والمداولة وقرارك النهائي.",
+  "finalDecisionNote": "يقدم المختصون الأدلة، ويتخذ الرئيس قرار المجلس، وتوافق أنت على الإجراءات المؤثرة.",
+  "reviewRequired": "الموافقة مطلوبة", "personalWorkspace": "مساحة العمل الشخصية",
+  "marketingTab": "التسويق", "securityTab": "الأمن", "workspace": "مساحة العمل",
+  "notifications": "الإشعارات", "intakeStarted": "بدأ استقبال مراجعة المجلس."
 }

@@ -1,6 +1,24 @@
 {
-  "standup": "Daily Standup",
-  "approve": "Approve",
-  "discard": "Discard",
-  "chief": "Chief of Staff"
+  "standup": "Daily Standup", "approve": "Approve", "discard": "Discard", "chief": "CHIEF",
+  "councilMembers": "COUNCIL MEMBERS", "live": "Live", "connecting": "Connecting", "events": "events",
+  "liveUpdates": "Live updates", "toggleTheme": "Toggle theme", "workspaceOverview": "PHASE 1 · COUNCIL CORE",
+  "securityCouncil": "Security Council", "marketingCouncil": "Marketing Council",
+  "securitySubtitle": "Review, deliberate, and decide with your security specialists.", "marketingSubtitle": "Coordinate your marketing specialists in one workspace.",
+  "newReview": "New review", "councilSize": "COUNCIL SIZE", "specialists": "specialists",
+  "chiefIsMember": "Chief is included in the council count.", "governance": "GOVERNANCE", "chiefDecision": "Chief-led decisions",
+  "governanceDescription": "Specialists assess; the Chief resolves differences on evidence.",
+  "reviewGate": "REVIEW GATE", "humanApproval": "Human approval", "gateDescription": "You decide before risky actions proceed.",
+  "riskyActions": "Risky actions", "riskyActionsHint": "Every action waits for your review before it can run.",
+  "protected": "Approval required", "downloadReport": "Download a report", "downloadDetails": "Save the requested report to this device.",
+  "purchaseService": "Purchase a service", "purchaseDetails": "Commit to the purchase described in this request.",
+  "sendExternally": "Send information externally", "sendDetails": "Share the selected information with an external recipient.",
+  "runCli": "Execute a CLI command", "cliDetails": "Run the command in the requested project environment.",
+  "requestReview": "Review", "approvedNotice": "Approved. The caller may now continue.", "discardedNotice": "Discarded. The caller must stop.",
+  "activity": "Live activity", "realtimeActivity": "Recent workspace events", "readyForActivity": "Your workspace is ready",
+  "activityHint": "Realtime council events will appear here.", "phaseOne": "Phase 1 · Council Core",
+  "phaseOneNote": "Intake, specialist review, deliberation, and your final decision.",
+  "finalDecisionNote": "Specialists provide evidence. The Chief makes the council decision. You approve consequential actions.",
+  "reviewRequired": "REVIEW REQUIRED", "personalWorkspace": "Personal workspace",
+  "marketingTab": "Marketing", "securityTab": "Security", "workspace": "Workspace",
+  "notifications": "Notifications", "intakeStarted": "Council intake started."
 }
