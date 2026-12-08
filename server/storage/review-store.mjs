@@ -115,7 +115,7 @@ export function createReviewStore() {
     insertIdempotencyKey.run(key, review.id, review.createdAt);
     pruneReviews.run(MAX_REVIEWS);
     return { review, duplicate: false };
-  }).immediate();
+  }).immediate;
 
   return Object.freeze({
     kind: 'sqlite-local',
