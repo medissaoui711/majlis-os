@@ -85,6 +85,7 @@ function idempotentMutation(getDatabase, persist, meta, operation) {
       || principal.workspace_status !== 'active' || principal.role !== meta.role) {
       throw crmError(403, 'MEMBERSHIP_NOT_ACTIVE', 'The authenticated workspace membership is no longer active.');
     }
+    database.run('DELETE FROM idempotency_records WHERE expires_at <= ?', [meta.now]);
     const existing = queryOne(database, `
       SELECT request_hash, operation_state, response_status, response_json
       FROM idempotency_records
