@@ -105,7 +105,7 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
   router.use(createRequireAuth({ crmStore, securityAnchor }));
 
   router.get('/audit-events', (req, res) => {
-    const allowedEntityTypes = new Set(['lead','client','contact','opportunity','activity','workspace_permission_grant','client_access_grant']);
+    const allowedEntityTypes = new Set(['lead','client','contact','opportunity','activity','workspace_membership','workspace_permission_grant','client_access_grant']);
     const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
     const entityType = req.query.entityType === undefined ? undefined : String(req.query.entityType);
     const entityId = req.query.entityId === undefined ? undefined : String(req.query.entityId);
