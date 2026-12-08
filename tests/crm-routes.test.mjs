@@ -89,6 +89,43 @@ describe('CRM HTTP API', () => {
     const list = await fetch(`${base}/api/crm/leads`, { headers: { Cookie: cookie } });
     expect(list.status).toBe(200);
     expect((await list.json()).data.leads).toHaveLength(1);
+
+    const activityResponse = await fetch(`${base}/api/crm/activities`, {
+      method: 'POST', headers: {
+        Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+        'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-http-activity-create-0001',
+      },
+      body: JSON.stringify({
+        parent: { type: 'lead', id: createdData.data.lead.id },
+        type: 'note', summary: 'First qualification note.',
+      }),
+    });
+    expect(activityResponse.status).toBe(201);
+    const activityData = await activityResponse.json();
+    const activityId = activityData.data.activity.id;
+
+    const activityList = await fetch(`${base}/api/crm/activities`, { headers: { Cookie: cookie } });
+    expect(activityList.status).toBe(200);
+    expect((await activityList.json()).data.activities).toHaveLength(1);
+
+    const activityUpdate = await fetch(`${base}/api/crm/activities/${activityId}`, {
+      method: 'PATCH', headers: {
+        Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+        'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-http-activity-update-0001', 'If-Match': '"1"',
+      },
+      body: JSON.stringify({ type: 'call', summary: 'Qualification call logged.' }),
+    });
+    expect(activityUpdate.status).toBe(200);
+    expect((await activityUpdate.json()).data.activity.version).toBe(2);
+
+    const activityComplete = await fetch(`${base}/api/crm/activities/${activityId}/complete`, {
+      method: 'POST', headers: {
+        Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+        'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-http-activity-complete-0001',
+      },
+      body: JSON.stringify({ completed: true, reason: 'Follow-up completed.' }),
+    });
+    expect(activityComplete.status).toBe(200);
   });
 
   it('rejects caller-supplied actor or ownership fields', async () => {
