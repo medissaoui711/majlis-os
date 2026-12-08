@@ -15,8 +15,11 @@ let server;
 async function startServer() {
   const child = spawn(process.execPath, ['server/index.mjs'], {
     env: { ...process.env, PORT: String(port), MAJLIS_DATA_DIR: dataDirectory },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'pipe'],
   });
+  let startupOutput = '';
+  child.stdout.on('data', (chunk) => { startupOutput += String(chunk); });
+  child.stderr.on('data', (chunk) => { startupOutput += String(chunk); });
   let health;
   for (let attempt = 0; attempt < 50; attempt += 1) {
     try {
@@ -26,7 +29,10 @@ async function startServer() {
     await sleep(200);
   }
   child.kill('SIGTERM');
-  throw new Error('Server did not become healthy.');
+  if (child.exitCode === null && child.signalCode === null) {
+    await Promise.race([once(child, 'exit'), sleep(1000)]);
+  }
+  throw new Error('Server did not become healthy. Startup output:\n' + startupOutput);
 }
 
 async function stopServer(child) {
