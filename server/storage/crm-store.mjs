@@ -74,6 +74,17 @@ function idempotentMutation(getDatabase, persist, meta, operation) {
     throw crmError(400, 'INVALID_REQUEST_HASH', 'The canonical request hash is invalid.');
   }
   return withTransaction(getDatabase, persist, (database) => {
+    const principal = queryOne(database, `
+      SELECT wm.role,wm.status AS membership_status,u.status AS user_status,w.status AS workspace_status
+      FROM workspace_memberships wm
+      JOIN users u ON u.id = wm.user_id
+      JOIN agency_workspaces w ON w.id = wm.workspace_id
+      WHERE wm.workspace_id = ? AND wm.user_id = ?
+    `, [meta.workspaceId, meta.actorId]);
+    if (!principal || principal.membership_status !== 'active' || principal.user_status !== 'active'
+      || principal.workspace_status !== 'active' || principal.role !== meta.role) {
+      throw crmError(403, 'MEMBERSHIP_NOT_ACTIVE', 'The authenticated workspace membership is no longer active.');
+    }
     const existing = queryOne(database, `
       SELECT request_hash, operation_state, response_status, response_json
       FROM idempotency_records
