@@ -661,7 +661,7 @@ export function createCrmStore(getDatabase, persist) {
               AND g.subject_user_id = ? AND g.status = 'active'
               AND (g.starts_at IS NULL OR g.starts_at <= ?)
               AND (g.expires_at IS NULL OR g.expires_at > ?)
-              AND g.scope_key IN ('client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition')
+              AND g.scope_key IN ('client.read','client.update_profile')
           )
           OR EXISTS (
             SELECT 1 FROM opportunities o
@@ -754,6 +754,7 @@ export function createCrmStore(getDatabase, persist) {
           || new Set(scopes).size !== scopes.length || scopes.some((scope) => !allowed.has(scope))) {
           throw crmError(400, 'INVALID_GRANT_SCOPES', 'The grant scopes are invalid or duplicated.');
         }
+        database.run("UPDATE client_access_grants SET status = 'expired' WHERE workspace_id = ? AND client_id = ? AND subject_user_id = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?", [actor.workspaceId, clientId, userId, idempotency.now]);
         const existing = queryAll(database, `
           SELECT scope_key FROM client_access_grants
           WHERE workspace_id = ? AND client_id = ? AND subject_user_id = ? AND status = 'active'
@@ -822,6 +823,7 @@ export function createCrmStore(getDatabase, persist) {
           || new Set(permissions).size !== permissions.length || permissions.some((permission) => !allowed.has(permission))) {
           throw crmError(400, 'INVALID_WORKSPACE_PERMISSIONS', 'The workspace permission list is invalid or duplicated.');
         }
+        database.run("UPDATE workspace_permission_grants SET status = 'expired' WHERE workspace_id = ? AND subject_user_id = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?", [actor.workspaceId, userId, idempotency.now]);
         const existing = queryAll(database, `
           SELECT permission_key FROM workspace_permission_grants
           WHERE workspace_id = ? AND subject_user_id = ? AND status = 'active'
