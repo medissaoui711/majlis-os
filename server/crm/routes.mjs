@@ -20,6 +20,8 @@ function validNullableText(value, max) {
   return value === null || (typeof value === 'string' && value.length <= max);
 }
 
+const ISO_CURRENCY_CODES = new Set(Intl.supportedValuesOf('currency'));
+
 function validDateOnly(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(value + 'T00:00:00.000Z');
@@ -131,7 +133,7 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
     if (!hasOnlyKeys(body, new Set(['name','amountMinor','currency','expectedCloseDate'])) || Object.keys(body).length === 0
       || (body.name !== undefined && !validText(body.name, 1, 200))
       || (body.amountMinor !== undefined && body.amountMinor !== null && (!Number.isSafeInteger(body.amountMinor) || body.amountMinor < 0))
-      || (body.currency !== undefined && body.currency !== null && (typeof body.currency !== 'string' || !/^[A-Z]{3}$/.test(body.currency)))
+      || (body.currency !== undefined && body.currency !== null && (typeof body.currency !== 'string' || !/^[A-Z]{3}$/.test(body.currency) || !ISO_CURRENCY_CODES.has(body.currency)))
       || (body.expectedCloseDate !== undefined && body.expectedCloseDate !== null && !validDateOnly(body.expectedCloseDate))) {
       return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The opportunity update payload is invalid.' } });
     }
