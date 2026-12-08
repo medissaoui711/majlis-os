@@ -184,6 +184,19 @@ export function createCrmStore(getDatabase, persist) {
       `, [normalizedEmail]);
     },
 
+    listWorkspaceMembers({ actor }) {
+      if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may list workspace members.');
+      return queryAll(getDatabase(), `
+        SELECT u.id,u.email,u.display_name,wm.role,wm.status
+        FROM workspace_memberships wm JOIN users u ON u.id = wm.user_id
+        WHERE wm.workspace_id = ?
+        ORDER BY CASE wm.role WHEN 'agency_owner' THEN 0 WHEN 'chief_of_staff' THEN 1 WHEN 'sales' THEN 2 WHEN 'agency_operator' THEN 3 ELSE 4 END,
+          u.display_name COLLATE NOCASE,u.email
+      `, [actor.workspaceId]).map((row) => ({
+        id: row.id, email: row.email, displayName: row.display_name, role: row.role, status: row.status,
+      }));
+    },
+
     listWorkspacePermissionGrants({ actor, userId }) {
       if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may inspect workspace permission grants.');
       const member = queryOne(getDatabase(), 'SELECT 1 FROM workspace_memberships WHERE workspace_id = ? AND user_id = ?', [actor.workspaceId, userId]);
