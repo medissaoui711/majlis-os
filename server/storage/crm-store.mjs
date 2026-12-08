@@ -1263,6 +1263,70 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    authorizeIdempotencyReplay({ actor, route, response, now }) {
+      const database = getDatabase();
+      const leadMatch = route.match(/^\\/leads\\/([^/]+)/);
+      if (route === '/leads' || leadMatch) {
+        const leadId = response?.data?.lead?.id || leadMatch?.[1];
+        if (!leadId) return false;
+        const lead = queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        if (!lead) return false;
+        const owner = actor.role === 'agency_owner';
+        const assigned = lead.owner_user_id === actor.actorId;
+        const readAll = owner || Boolean(queryOne(database, `
+          SELECT 1 FROM workspace_permission_grants
+          WHERE workspace_id = ? AND subject_user_id = ? AND permission_key = 'lead.read.all'
+            AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+        `, [actor.workspaceId, actor.actorId, now]));
+        if (route.endsWith('/assignment')) return owner;
+        if (route.endsWith('/convert')) {
+          const canConvert = owner || (['sales','agency_operator'].includes(actor.role)
+            && Boolean(queryOne(database, `
+              SELECT 1 FROM workspace_permission_grants
+              WHERE workspace_id = ? AND subject_user_id = ? AND permission_key = 'lead.convert'
+                AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+            `, [actor.workspaceId, actor.actorId, now])));
+          return (owner || assigned || readAll) && canConvert;
+        }
+        if (route === '/leads') return owner || assigned || readAll;
+        return owner || assigned;
+      }
+      if (route === '/clients' || route === '/contacts' || route.startsWith('/workspace/members/')
+        || /^\\/clients\\/[^/]+\\/access-grants/.test(route)) return actor.role === 'agency_owner';
+      const clientMatch = route.match(/^\\/clients\\/([^/]+)/);
+      if (clientMatch) {
+        if (actor.role === 'agency_owner') return true;
+        const clientId = clientMatch[1];
+        if (route.includes('/contacts')) return hasClientGrant(database, actor.workspaceId, clientId, actor.actorId, ['contact.link'], now);
+        return hasClientGrant(database, actor.workspaceId, clientId, actor.actorId, ['client.update_profile'], now);
+      }
+      if (route.startsWith('/activities')) {
+        const activityId = response?.data?.activity?.id || response?.data?.activityId || route.match(/^\\/activities\\/([^/]+)/)?.[1];
+        if (!activityId) return false;
+        const activity = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
+        if (!activity || (activity.contact_id && !hasCurrentClientContact(database, actor.workspaceId, activity.context_client_id, activity.contact_id))) return false;
+        if (actor.role === 'agency_owner') return true;
+        const nowVisible = activity.lead_id
+          ? Boolean(queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId
+            || queryOne(database, `SELECT 1 FROM workspace_permission_grants WHERE workspace_id = ? AND subject_user_id = ? AND permission_key = 'lead.read.all' AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)`, [actor.workspaceId, actor.actorId, now]))
+          : activity.opportunity_id
+            ? Boolean(queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId)
+            : activity.client_id
+              ? hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['client.read','activity.read'], now)
+              : hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['client.read','activity.read'], now);
+        if (!nowVisible) return false;
+        if (route === '/activities') return activity.created_by_user_id === actor.actorId || nowVisible;
+        if (activity.created_by_user_id !== actor.actorId) return false;
+        return Boolean(
+          (activity.lead_id && queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId)
+          || (activity.opportunity_id && queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId)
+          || (activity.client_id && hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['activity.update_own'], now))
+          || (activity.contact_id && hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], now))
+        );
+      }
+      return false;
+    },
+
     getOwnerRecoveryState() {
       return queryOne(getDatabase(), `
         SELECT obs.*, u.status AS owner_status
