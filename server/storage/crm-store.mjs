@@ -409,6 +409,118 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    convertLead({ actor, leadId, payload, idempotency, ids }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+          throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        }
+        const canConvert = actor.role === 'agency_owner'
+          || (['sales','agency_operator'].includes(actor.role) && actor.permissions.includes('lead.convert'));
+        if (!canConvert) throw crmError(403, 'LEAD_CONVERSION_FORBIDDEN', 'The actor does not have lead.convert permission.');
+        if (lead.status !== 'qualified') throw crmError(422, 'LEAD_NOT_QUALIFIED', 'Only a qualified lead can be converted.');
+        const normalizedName = payload.client.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+        const clientCandidates = queryAll(database, `
+          SELECT id,name,website_host FROM clients
+          WHERE workspace_id = ? AND normalized_name = ? AND status = 'active'
+          ORDER BY created_at DESC LIMIT 10
+        `, [actor.workspaceId, normalizedName]);
+        let client;
+        if (payload.matchExistingClientId) {
+          if (actor.role !== 'agency_owner') throw crmError(403, 'EXISTING_CLIENT_MATCH_OWNER_ONLY', 'Only the Agency Owner may confirm an existing-client match.');
+          client = queryOne(database, 'SELECT * FROM clients WHERE workspace_id = ? AND id = ? AND status = \'active\'', [actor.workspaceId, payload.matchExistingClientId]);
+          if (!client || !clientCandidates.some((candidate) => candidate.id === client.id)) {
+            throw crmError(409, 'CLIENT_MATCH_NOT_VERIFIED', 'The selected client is not a verified duplicate candidate.');
+          }
+        } else {
+          if (clientCandidates.length) throw crmError(409, 'DUPLICATE_CLIENT_REVIEW_REQUIRED', 'An existing client candidate must be reviewed before conversion.', { candidates: clientCandidates });
+          database.run(`
+            INSERT INTO clients (id,workspace_id,name,normalized_name,website_host,status,created_by_user_id,created_at,updated_at,version)
+            VALUES (?,?,?,?,?,'active',?,?,?,1)
+          `, [ids.clientId, actor.workspaceId, payload.client.name.trim(), normalizedName, payload.websiteHost ?? null, actor.actorId, idempotency.now, idempotency.now]);
+          client = queryOne(database, 'SELECT * FROM clients WHERE workspace_id = ? AND id = ?', [actor.workspaceId, ids.clientId]);
+        }
+
+        const leadContacts = queryAll(database, `
+          SELECT lc.contact_id,lc.is_primary FROM lead_contacts lc
+          WHERE lc.workspace_id = ? AND lc.lead_id = ? AND lc.ended_at IS NULL
+          ORDER BY lc.is_primary DESC
+        `, [actor.workspaceId, leadId]);
+        let hasPrimary = Boolean(queryOne(database, 'SELECT 1 FROM client_contacts WHERE workspace_id = ? AND client_id = ? AND valid_to IS NULL AND is_primary = 1', [actor.workspaceId, client.id]));
+        for (const link of leadContacts) {
+          const existing = queryOne(database, 'SELECT id FROM client_contacts WHERE workspace_id = ? AND client_id = ? AND contact_id = ? AND valid_to IS NULL', [actor.workspaceId, client.id, link.contact_id]);
+          if (existing) continue;
+          const primary = Boolean(link.is_primary) && !hasPrimary;
+          if (primary) hasPrimary = true;
+          database.run(`
+            INSERT INTO client_contacts (id,workspace_id,client_id,contact_id,is_primary,valid_from,created_at)
+            VALUES (?,?,?,?,?,?,?)
+          `, [randomUUID(), actor.workspaceId, client.id, link.contact_id, primary ? 1 : 0, idempotency.now, idempotency.now]);
+        }
+
+        database.run(`
+          UPDATE leads SET status = 'converted',converted_client_id = ?,converted_at = ?,
+            converted_by_user_id = ?,updated_at = ?,version = version + 1
+          WHERE workspace_id = ? AND id = ? AND status = 'qualified'
+        `, [client.id, idempotency.now, actor.actorId, idempotency.now, actor.workspaceId, leadId]);
+
+        let opportunity = null;
+        if (payload.createInitialOpportunity) {
+          database.run(`
+            INSERT INTO opportunities (
+              id,workspace_id,lead_id,client_id,name,stage_key,amount_minor,currency,
+              expected_close_date,owner_user_id,created_by_user_id,created_at,updated_at,version
+            ) VALUES (?,?,NULL,?,?,'discovery',?,?,?,?,?,?,?,1)
+          `, [
+            ids.opportunityId, actor.workspaceId, client.id, payload.opportunity.name.trim(),
+            payload.opportunity.amountMinor ?? null, payload.opportunity.currency ?? null,
+            payload.opportunity.expectedCloseDate ?? null, actor.actorId, actor.actorId,
+            idempotency.now, idempotency.now,
+          ]);
+          database.run(`
+            INSERT INTO opportunity_stage_history (id,workspace_id,opportunity_id,from_stage,to_stage,actor_user_id,reason,occurred_at)
+            VALUES (?,?,?,NULL,'discovery',?,?,?)
+          `, [ids.stageHistoryId, actor.workspaceId, ids.opportunityId, actor.actorId, payload.reason.trim(), idempotency.now]);
+          opportunity = queryOne(database, 'SELECT * FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, ids.opportunityId]);
+        }
+
+        const convertedLead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        const mappedLead = mapLead(convertedLead);
+        const mappedClient = {
+          id: client.id, name: client.name, websiteHost: client.website_host,
+          status: client.status, createdAt: client.created_at,
+        };
+        insertAudit(database, {
+          id: ids.auditLeadAuditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'lead.converted', entityType: 'lead', entityId: leadId,
+          before: mapLead(lead), after: mappedLead, reason: payload.reason, at: idempotency.now,
+        });
+        if (!payload.matchExistingClientId) insertAudit(database, {
+          id: ids.auditClientAuditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'client.created_from_lead', entityType: 'client', entityId: client.id,
+          after: mappedClient, reason: payload.reason, at: idempotency.now,
+        });
+        if (opportunity) insertAudit(database, {
+          id: ids.auditOpportunityAuditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'opportunity.created', entityType: 'opportunity', entityId: opportunity.id,
+          after: { id: opportunity.id, name: opportunity.name, stage: opportunity.stage_key },
+          reason: payload.reason, at: idempotency.now,
+        });
+        database.run(`
+          INSERT INTO outbox_events (id,workspace_id,event_type,aggregate_type,aggregate_id,payload_json,created_at)
+          VALUES (?,?, 'lead.converted','lead',?,?,?)
+        `, [ids.outboxId, actor.workspaceId, leadId, JSON.stringify({ leadId, clientId: client.id, opportunityId: opportunity?.id ?? null }), idempotency.now]);
+        return {
+          status: 200,
+          body: { data: { lead: mappedLead, client: mappedClient, opportunity: opportunity ? {
+            id: opportunity.id, name: opportunity.name, stage: opportunity.stage_key,
+            amountMinor: opportunity.amount_minor, currency: opportunity.currency,
+            expectedCloseDate: opportunity.expected_close_date,
+          } : null } },
+        };
+      });
+    },
+
     duplicateCheckLead({ actor, leadId }) {
       const lead = queryOne(getDatabase(), 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
       if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
