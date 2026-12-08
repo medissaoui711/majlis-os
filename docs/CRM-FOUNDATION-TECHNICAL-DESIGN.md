@@ -362,7 +362,7 @@ Permission identifiers are exact, case-sensitive, namespaced strings. V1 allowli
 
 client_access_grants remains one row per subject/client/scope. The POST endpoint accepts an array of scopes but creates one database row per scope in one transaction; its response returns an array of grant objects, never a singular ambiguous Grant ID. All scopes are validated before any insert. If any scope is invalid, duplicated, already active, or fails an FK/constraint, the entire operation rolls back. One operation-level audit event records all created grant IDs and scope keys.
 
-- Only agency_owner may create, modify expiry, or revoke grants in v1.
+- Only agency_owner may create or revoke grants in v1; expiry is immutable after creation in v1.
 - Subject must be an active member of the same workspace; client must belong to that workspace; self-grants are rejected.
 - Active means status='active', starts_at IS NULL OR starts_at <= now, and expires_at IS NULL OR now < expires_at.
 - Every authorization decision checks current persisted state and active membership. Revocation, expiry, or membership suspension denies on the next request; no positive authorization cache may outlive the request.
@@ -651,7 +651,7 @@ For every operation, the common error envelope in Section 8.1 applies. The table
 - Domain mutation, all dependent relationship rows, stage history, audit event(s), and idempotency response are committed in one SQLite transaction. No network call or event publication occurs inside the transaction.
 - A multi-scope grant is all-or-nothing. A conversion is all-or-nothing. A Contact link/unlink and its audit are all-or-nothing. A stage transition and stage-history row are all-or-nothing.
 - All updates use optimistic version checks plus a short BEGIN IMMEDIATE write transaction. A zero-row versioned update is 409 CONCURRENT_MODIFICATION; do not silently overwrite.
-- The idempotency record is reserved and finalized in the same transaction as the mutation. Same actor/workspace/method/normalized route/key and same canonical body hash replays the stored response. Same key with a different body or route is 409. Concurrent requests with same key serialize; exactly one mutation commits.
+- The idempotency record is reserved and finalized in the same transaction as the mutation. Same actor/workspace/method/normalized route/key and same canonical body hash replays the stored response. Same scoped key with a different canonical body hash is 409. Because method and normalized route are part of the key scope, reuse of the same textual key on a different route is an independent idempotency scope and cannot replay a response across routes. Concurrent requests with same key serialize; exactly one mutation commits.
 - A request that fails validation or authorization creates no domain mutation. Security-denial audit events may be written in a separate minimal transaction without leaking target existence; they do not reserve a successful idempotency result.
 - Outbox events, if introduced later, are inserted transactionally and delivered only after commit. No current runtime event is assumed.
 
@@ -726,6 +726,7 @@ CHECK (valid_to IS NULL OR valid_to > valid_from);
 CHECK (is_primary IN (0,1) AND is_billing_contact IN (0,1));
 CHECK ((lead_id IS NOT NULL) + (client_id IS NOT NULL) +
        (contact_id IS NOT NULL) + (opportunity_id IS NOT NULL) = 1);
+CHECK ((contact_id IS NOT NULL) = (context_client_id IS NOT NULL)); -- Activity contact scope context
 CHECK ((lead_id IS NOT NULL) + (client_id IS NOT NULL) = 1); -- opportunities
 ~~~
 
@@ -859,7 +860,7 @@ These are required tests for a later implementation; none is claimed as run. CRM
 | CRM-A35 | Owner recovery with invalid/expired/used secret | Recovery denied; existing sessions and owner credentials unchanged |
 | CRM-A36 | Valid offline owner recovery | Secret consumed once, password rotated, all sessions revoked, audit event committed |
 | CRM-A37 | `POST /leads` includes `ownerUserId` or actor/workspace fields | 400 validation error; server-derived actor remains authoritative |
-| CRM-A38 | Idempotency key reused with changed body or different route | 409; no second mutation |
+| CRM-A38 | Idempotency key reused with a changed body on the same workspace/actor/method/route scope | 409; no second mutation; same textual key on a different route is a separate scope and never replays across routes |
 | CRM-A39 | Concurrent same-key writes | One mutation commits; other receives original response or deterministic in-progress result |
 | CRM-A40 | Create Activity with no parent or two parent references | Rejected by API and database CHECK; no row created |
 | CRM-A41 | Activity references a parent in another workspace | Composite FK/repository authorization rejects insert |
