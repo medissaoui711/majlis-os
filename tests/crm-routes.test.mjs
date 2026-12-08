@@ -1,0 +1,106 @@
+import express from 'express';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import initSqlJs from 'sql.js';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createCrmRouter } from '../server/crm/routes.mjs';
+import { hashOpaqueToken } from '../server/security/auth.mjs';
+import { createCrmStore } from '../server/storage/crm-store.mjs';
+
+const require = createRequire(import.meta.url);
+const wasmPath = require.resolve('sql.js/dist/sql-wasm.wasm');
+const directory = path.dirname(fileURLToPath(import.meta.url));
+const workspaceId = '00000000-0000-4000-8000-000000000001';
+const userId = '00000000-0000-4000-8000-000000000010';
+let database;
+let store;
+let server;
+let base;
+let sessionToken;
+let csrfToken;
+
+beforeEach(async () => {
+  const SQL = await initSqlJs({ locateFile: () => wasmPath });
+  database = new SQL.Database();
+  database.run('PRAGMA foreign_keys = ON');
+  database.run(readFileSync(path.join(directory, '../server/storage/migrations/001-initial.sql'), 'utf8'));
+  database.run(readFileSync(path.join(directory, '../server/storage/migrations/002-crm-foundation.sql'), 'utf8'));
+  database.run(`INSERT INTO users (id,email,normalized_email,display_name,password_hash,status,created_at,updated_at)
+    VALUES ('${userId}','sales@example.test','sales@example.test','Sales User','hash','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
+  database.run(`INSERT INTO workspace_memberships (workspace_id,user_id,role,status,created_at,updated_at)
+    VALUES ('${workspaceId}','${userId}','sales','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
+  store = createCrmStore(() => database, () => {});
+  sessionToken = 'session-token-for-crm-api-test-000000000000000000000000000000';
+  csrfToken = 'csrf-token-for-crm-api-test-000000000000000000000000000000';
+  store.createSession({
+    id: 'session-1', userId, workspaceId, tokenHash: hashOpaqueToken(sessionToken),
+    csrfTokenHash: hashOpaqueToken(csrfToken), securityGeneration: 0,
+    createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    auditId: 'session-audit-1',
+  });
+  const app = express();
+  app.use(express.json({ limit: '32kb' }));
+  app.use('/api/crm', createCrmRouter({
+    crmStore: store,
+    securityAnchor: { read: () => ({ workspaceId, generation: 0 }) },
+  }));
+  server = createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+
+afterEach(async () => {
+  if (server?.listening) await new Promise((resolve) => server.close(resolve));
+  database?.close();
+});
+
+describe('CRM HTTP API', () => {
+  it('authenticates, enforces CSRF and idempotency, and creates a server-owned lead', async () => {
+    const cookie = `majlis_session_local=${sessionToken}; majlis_csrf_local=${csrfToken}`;
+    const body = { companyName: 'HTTP Lead Studio', source: 'website', needSummary: 'Need an agency.' };
+
+    const rejected = await fetch(`${base}/api/crm/leads`, {
+      method: 'POST', headers: { Cookie: `majlis_session_local=${sessionToken}`, 'Content-Type': 'application/json', Origin: base },
+      body: JSON.stringify(body),
+    });
+    expect(rejected.status).toBe(403);
+
+    const headers = {
+      Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+      'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-http-create-lead-0001',
+    };
+    const created = await fetch(`${base}/api/crm/leads`, { method: 'POST', headers, body: JSON.stringify(body) });
+    expect(created.status).toBe(201);
+    const createdData = await created.json();
+    expect(createdData.data.lead.ownerUserId).toBe(userId);
+
+    const replay = await fetch(`${base}/api/crm/leads`, { method: 'POST', headers, body: JSON.stringify(body) });
+    expect(replay.status).toBe(201);
+    expect((await replay.json()).data.lead.id).toBe(createdData.data.lead.id);
+
+    const conflict = await fetch(`${base}/api/crm/leads`, {
+      method: 'POST', headers, body: JSON.stringify({ ...body, companyName: 'Changed Body' }),
+    });
+    expect(conflict.status).toBe(409);
+
+    const list = await fetch(`${base}/api/crm/leads`, { headers: { Cookie: cookie } });
+    expect(list.status).toBe(200);
+    expect((await list.json()).data.leads).toHaveLength(1);
+  });
+
+  it('rejects caller-supplied actor or ownership fields', async () => {
+    const response = await fetch(`${base}/api/crm/leads`, {
+      method: 'POST',
+      headers: {
+        Cookie: `majlis_session_local=${sessionToken}; majlis_csrf_local=${csrfToken}`,
+        'Content-Type': 'application/json', Origin: base, 'X-CSRF-Token': csrfToken,
+        'Idempotency-Key': 'crm-http-invalid-payload-0001',
+      },
+      body: JSON.stringify({ companyName: 'Injected', source: 'website', ownerUserId: 'attacker' }),
+    });
+    expect(response.status).toBe(400);
+  });
+});
