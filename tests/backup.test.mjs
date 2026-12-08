@@ -1,8 +1,10 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createReviewStore } from '../server/storage/review-store.mjs';
+import { verifyBackupManifest } from '../server/security/backup-manifest.mjs';
 
 let temporaryDirectory;
 let store;
@@ -18,6 +20,18 @@ afterEach(() => {
 });
 
 describe('verified SQLite backup destination policy', () => {
+  it('verifies the backup bytes, manifest digest and exact backup filename', () => {
+    temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), 'majlis-backup-manifest-'));
+    const backupPath = path.join(temporaryDirectory, 'agency.sqlite');
+    const bytes = Buffer.from('verified sqlite backup bytes');
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    writeFileSync(backupPath, bytes);
+    writeFileSync(`${backupPath}.sha256`, `${digest}  agency.sqlite\ncreated_at=2026-12-09T00:00:00.000Z\n`);
+    expect(verifyBackupManifest(backupPath)).toBe(digest);
+    writeFileSync(backupPath, Buffer.from('tampered backup bytes'));
+    expect(() => verifyBackupManifest(backupPath)).toThrow(/does not match its SHA-256 manifest/);
+  });
+
   it('refuses backups inside the live database directory or on the same filesystem', async () => {
     temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), 'majlis-backup-test-'));
     const dataDirectory = path.join(temporaryDirectory, 'data');
