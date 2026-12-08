@@ -650,6 +650,228 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    listClients({ actor }) {
+      const clauses = ['c.workspace_id = ?', "c.status = 'active'"];
+      const values = [actor.workspaceId];
+      if (actor.role !== 'agency_owner') {
+        clauses.push(`(
+          EXISTS (
+            SELECT 1 FROM client_access_grants g
+            WHERE g.workspace_id = c.workspace_id AND g.client_id = c.id
+              AND g.subject_user_id = ? AND g.status = 'active'
+              AND (g.starts_at IS NULL OR g.starts_at <= ?)
+              AND (g.expires_at IS NULL OR g.expires_at > ?)
+              AND g.scope_key IN ('client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition')
+          )
+          OR EXISTS (
+            SELECT 1 FROM opportunities o
+            WHERE o.workspace_id = c.workspace_id AND o.client_id = c.id AND o.owner_user_id = ?
+          )
+        )`);
+        const now = new Date().toISOString();
+        values.push(actor.actorId, now, now, actor.actorId);
+      }
+      return queryAll(getDatabase(), `
+        SELECT c.id,c.name,c.website_host,c.status,c.created_at,c.updated_at,c.version,
+          (SELECT COUNT(*) FROM client_contacts cc WHERE cc.workspace_id = c.workspace_id AND cc.client_id = c.id AND cc.valid_to IS NULL) AS active_contact_count
+        FROM clients c WHERE ${clauses.join(' AND ')}
+        ORDER BY c.name COLLATE NOCASE,c.id
+      `, values).map((row) => ({
+        id: row.id, name: row.name, websiteHost: row.website_host, status: row.status,
+        createdAt: row.created_at, updatedAt: row.updated_at, version: row.version,
+        activeContactCount: row.active_contact_count,
+      }));
+    },
+
+    getClient({ actor, clientId }) {
+      const now = new Date().toISOString();
+      const client = queryOne(getDatabase(), `
+        SELECT c.* FROM clients c
+        WHERE c.workspace_id = ? AND c.id = ? AND c.status = 'active'
+          AND (
+            ? = 'agency_owner'
+            OR EXISTS (
+              SELECT 1 FROM client_access_grants g
+              WHERE g.workspace_id = c.workspace_id AND g.client_id = c.id
+                AND g.subject_user_id = ? AND g.status = 'active'
+                AND (g.starts_at IS NULL OR g.starts_at <= ?)
+                AND (g.expires_at IS NULL OR g.expires_at > ?)
+                AND g.scope_key IN ('client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition')
+            )
+            OR EXISTS (
+              SELECT 1 FROM opportunities o
+              WHERE o.workspace_id = c.workspace_id AND o.client_id = c.id AND o.owner_user_id = ?
+            )
+          )
+      `, [actor.workspaceId, clientId, actor.role, actor.actorId, now, now, actor.actorId]);
+      if (!client) return null;
+      const contacts = queryAll(getDatabase(), `
+        SELECT cc.id AS relationship_id,cc.is_primary,cc.is_billing_contact,cc.valid_from,
+          c.id,c.first_name,c.last_name,c.email,c.phone,c.job_title
+        FROM client_contacts cc JOIN contacts c
+          ON c.workspace_id = cc.workspace_id AND c.id = cc.contact_id
+        WHERE cc.workspace_id = ? AND cc.client_id = ? AND cc.valid_to IS NULL
+        ORDER BY cc.is_primary DESC,c.last_name,c.first_name
+      `, [actor.workspaceId, clientId]).map((row) => ({
+        relationshipId: row.relationship_id, id: row.id, firstName: row.first_name,
+        lastName: row.last_name, email: row.email, phone: row.phone, jobTitle: row.job_title,
+        isPrimary: Boolean(row.is_primary), isBillingContact: Boolean(row.is_billing_contact),
+        validFrom: row.valid_from,
+      }));
+      return {
+        id: client.id, name: client.name, websiteHost: client.website_host,
+        status: client.status, createdAt: client.created_at, updatedAt: client.updated_at,
+        version: client.version, contacts,
+      };
+    },
+
+    listClientAccessGrants({ actor, clientId }) {
+      if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may list client access grants.');
+      const client = queryOne(getDatabase(), 'SELECT id FROM clients WHERE workspace_id = ? AND id = ?', [actor.workspaceId, clientId]);
+      if (!client) throw crmError(404, 'CLIENT_NOT_FOUND', 'Client was not found.');
+      return queryAll(getDatabase(), `
+        SELECT id,client_id,subject_user_id,scope_key,status,created_at,starts_at,expires_at,
+          revoked_at,revoked_by_user_id,revocation_reason
+        FROM client_access_grants WHERE workspace_id = ? AND client_id = ?
+        ORDER BY created_at DESC,id
+      `, [actor.workspaceId, clientId]).map((row) => ({
+        id: row.id, clientId: row.client_id, userId: row.subject_user_id, scope: row.scope_key,
+        status: row.status, createdAt: row.created_at, startsAt: row.starts_at,
+        expiresAt: row.expires_at, revokedAt: row.revoked_at,
+        revokedByUserId: row.revoked_by_user_id, revocationReason: row.revocation_reason,
+      }));
+    },
+
+    createClientAccessGrants({ actor, clientId, userId, scopes, startsAt, expiresAt, reason, idempotency, grantIds, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may grant client access.');
+        if (userId === actor.actorId) throw crmError(403, 'SELF_GRANT_FORBIDDEN', 'Self-grants are not allowed.');
+        const client = queryOne(database, 'SELECT id FROM clients WHERE workspace_id = ? AND id = ?', [actor.workspaceId, clientId]);
+        const member = queryOne(database, "SELECT user_id FROM workspace_memberships WHERE workspace_id = ? AND user_id = ? AND status = 'active'", [actor.workspaceId, userId]);
+        if (!client || !member) throw crmError(404, 'CLIENT_OR_MEMBER_NOT_FOUND', 'Client or active workspace member was not found.');
+        const allowed = new Set(['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition']);
+        if (!Array.isArray(scopes) || scopes.length < 1 || scopes.length > 9
+          || new Set(scopes).size !== scopes.length || scopes.some((scope) => !allowed.has(scope))) {
+          throw crmError(400, 'INVALID_GRANT_SCOPES', 'The grant scopes are invalid or duplicated.');
+        }
+        const existing = queryAll(database, `
+          SELECT scope_key FROM client_access_grants
+          WHERE workspace_id = ? AND client_id = ? AND subject_user_id = ? AND status = 'active'
+        `, [actor.workspaceId, clientId, userId]).map((row) => row.scope_key);
+        if (scopes.some((scope) => existing.includes(scope))) {
+          throw crmError(409, 'ACTIVE_GRANT_EXISTS', 'At least one requested scope is already active; no grants were created.');
+        }
+        const grants = [];
+        for (let index = 0; index < scopes.length; index += 1) {
+          const id = grantIds[index];
+          database.run(`
+            INSERT INTO client_access_grants (
+              id,workspace_id,client_id,subject_user_id,granted_by_user_id,scope_key,status,
+              created_at,starts_at,expires_at
+            ) VALUES (?,?,?,?,?,?,'active',?,?,?)
+          `, [id, actor.workspaceId, clientId, userId, actor.actorId, scopes[index], idempotency.now, startsAt, expiresAt]);
+          grants.push({ id, clientId, userId, scope: scopes[index], status: 'active', startsAt, expiresAt });
+        }
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'client.access_grants_created', entityType: 'client', entityId: clientId,
+          after: { userId, grantIds: grants.map((grant) => grant.id), scopes }, reason, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { grants, auditEventId: auditId } } };
+      });
+    },
+
+    revokeClientAccessGrant({ actor, clientId, grantId, reason, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may revoke client access.');
+        const grant = queryOne(database, 'SELECT * FROM client_access_grants WHERE workspace_id = ? AND client_id = ? AND id = ?', [actor.workspaceId, clientId, grantId]);
+        if (!grant) throw crmError(404, 'GRANT_NOT_FOUND', 'Client access grant was not found.');
+        if (grant.status === 'revoked') return { status: 200, body: { data: { grant: {
+          id: grant.id, clientId, userId: grant.subject_user_id, scope: grant.scope_key, status: grant.status,
+          revokedAt: grant.revoked_at, revokedByUserId: grant.revoked_by_user_id,
+        } } } };
+        database.run(`
+          UPDATE client_access_grants SET status = 'revoked',revoked_at = ?,revoked_by_user_id = ?,revocation_reason = ?
+          WHERE workspace_id = ? AND client_id = ? AND id = ? AND status = 'active'
+        `, [idempotency.now, actor.actorId, reason, actor.workspaceId, clientId, grantId]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'client.access_grant_revoked', entityType: 'client', entityId: clientId,
+          before: { grantId, scope: grant.scope_key, userId: grant.subject_user_id, status: 'active' },
+          after: { grantId, status: 'revoked' }, reason, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { grant: {
+          id: grantId, clientId, userId: grant.subject_user_id, scope: grant.scope_key,
+          status: 'revoked', revokedAt: idempotency.now, revokedByUserId: actor.actorId,
+        } } } };
+      });
+    },
+
+    createWorkspacePermissionGrants({ actor, userId, permissions, expiresAt, reason, idempotency, grantIds, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may grant workspace permissions.');
+        if (userId === actor.actorId) throw crmError(403, 'SELF_GRANT_FORBIDDEN', 'Self-grants are not allowed.');
+        const member = queryOne(database, `
+          SELECT user_id FROM workspace_memberships
+          WHERE workspace_id = ? AND user_id = ? AND status = 'active'
+            AND role IN ('sales','agency_operator')
+        `, [actor.workspaceId, userId]);
+        if (!member) throw crmError(404, 'MEMBER_NOT_FOUND', 'An active Sales or Operator member was not found.');
+        const allowed = new Set(['lead.convert','lead.read.all']);
+        if (!Array.isArray(permissions) || permissions.length < 1 || permissions.length > 2
+          || new Set(permissions).size !== permissions.length || permissions.some((permission) => !allowed.has(permission))) {
+          throw crmError(400, 'INVALID_WORKSPACE_PERMISSIONS', 'The workspace permission list is invalid or duplicated.');
+        }
+        const existing = queryAll(database, `
+          SELECT permission_key FROM workspace_permission_grants
+          WHERE workspace_id = ? AND subject_user_id = ? AND status = 'active'
+        `, [actor.workspaceId, userId]).map((row) => row.permission_key);
+        if (permissions.some((permission) => existing.includes(permission))) {
+          throw crmError(409, 'ACTIVE_PERMISSION_EXISTS', 'At least one requested permission is already active; no grants were created.');
+        }
+        const grants = [];
+        for (let index = 0; index < permissions.length; index += 1) {
+          const id = grantIds[index];
+          database.run(`
+            INSERT INTO workspace_permission_grants (
+              id,workspace_id,subject_user_id,permission_key,granted_by_user_id,status,created_at,expires_at,reason
+            ) VALUES (?,?,?,?,?,'active',?,?,?)
+          `, [id, actor.workspaceId, userId, permissions[index], actor.actorId, idempotency.now, expiresAt, reason]);
+          grants.push({ id, userId, permission: permissions[index], status: 'active', expiresAt });
+        }
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'workspace.permission_grants_created', entityType: 'user', entityId: userId,
+          after: { grantIds: grants.map((grant) => grant.id), permissions }, reason, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { grants, auditEventId: auditId } } };
+      });
+    },
+
+    revokeWorkspacePermissionGrant({ actor, userId, grantId, reason, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may revoke workspace permissions.');
+        const grant = queryOne(database, 'SELECT * FROM workspace_permission_grants WHERE workspace_id = ? AND subject_user_id = ? AND id = ?', [actor.workspaceId, userId, grantId]);
+        if (!grant) throw crmError(404, 'GRANT_NOT_FOUND', 'Workspace permission grant was not found.');
+        if (grant.status === 'revoked') return { status: 200, body: { data: { grant: {
+          id: grant.id, userId, permission: grant.permission_key, status: grant.status, revokedAt: grant.revoked_at,
+        } } } };
+        database.run(`
+          UPDATE workspace_permission_grants SET status = 'revoked',revoked_at = ?,revoked_by_user_id = ?
+          WHERE workspace_id = ? AND subject_user_id = ? AND id = ? AND status = 'active'
+        `, [idempotency.now, actor.actorId, actor.workspaceId, userId, grantId]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'workspace.permission_grant_revoked', entityType: 'user', entityId: userId,
+          before: { grantId, permission: grant.permission_key, status: 'active' },
+          after: { grantId, status: 'revoked' }, reason, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { grant: {
+          id: grantId, userId, permission: grant.permission_key, status: 'revoked', revokedAt: idempotency.now,
+        } } } };
+      });
+    },
+
     getOwnerRecoveryState() {
       return queryOne(getDatabase(), `
         SELECT obs.*, u.status AS owner_status
