@@ -409,6 +409,89 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    duplicateCheckLead({ actor, leadId }) {
+      const lead = queryOne(getDatabase(), 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+      if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+        throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+      }
+      const normalizedName = lead.normalized_company_name;
+      const clients = queryAll(getDatabase(), `
+        SELECT id,name,status,website_host FROM clients
+        WHERE workspace_id = ? AND normalized_name = ? AND status = 'active'
+        ORDER BY created_at DESC LIMIT 10
+      `, [actor.workspaceId, normalizedName]);
+      const linkedContacts = queryAll(getDatabase(), `
+        SELECT c.id,c.first_name,c.last_name,c.normalized_email,c.normalized_phone
+        FROM lead_contacts lc JOIN contacts c
+          ON c.workspace_id = lc.workspace_id AND c.id = lc.contact_id
+        WHERE lc.workspace_id = ? AND lc.lead_id = ? AND lc.ended_at IS NULL
+      `, [actor.workspaceId, leadId]);
+      const contactMatches = [];
+      for (const contact of linkedContacts) {
+        if (contact.normalized_email) {
+          const matches = queryAll(getDatabase(), `
+            SELECT id,first_name,last_name,email FROM contacts
+            WHERE workspace_id = ? AND normalized_email = ? AND id <> ? LIMIT 5
+          `, [actor.workspaceId, contact.normalized_email, contact.id]);
+          contactMatches.push(...matches.map((match) => ({ type: 'contact_email', contactId: match.id, name: [match.first_name,match.last_name].filter(Boolean).join(' '), email: match.email })));
+        }
+        if (contact.normalized_phone) {
+          const matches = queryAll(getDatabase(), `
+            SELECT id,first_name,last_name,phone FROM contacts
+            WHERE workspace_id = ? AND normalized_phone = ? AND id <> ? LIMIT 5
+          `, [actor.workspaceId, contact.normalized_phone, contact.id]);
+          contactMatches.push(...matches.map((match) => ({ type: 'contact_phone', contactId: match.id, name: [match.first_name,match.last_name].filter(Boolean).join(' '), phone: match.phone })));
+        }
+      }
+      return { leadId, clientCandidates: clients, contactCandidates: contactMatches };
+    },
+
+    linkLeadContact({ actor, leadId, contactId, relationshipType, isPrimary, idempotency, auditId, relationshipId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+          throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        }
+        const contact = queryOne(database, 'SELECT id FROM contacts WHERE workspace_id = ? AND id = ?', [actor.workspaceId, contactId]);
+        if (!contact) throw crmError(404, 'CONTACT_NOT_FOUND', 'Contact was not found.');
+        const existing = queryOne(database, 'SELECT id FROM lead_contacts WHERE workspace_id = ? AND lead_id = ? AND contact_id = ? AND ended_at IS NULL', [actor.workspaceId, leadId, contactId]);
+        if (existing) throw crmError(409, 'LEAD_CONTACT_ALREADY_LINKED', 'This contact is already linked to the lead.');
+        if (isPrimary) database.run('UPDATE lead_contacts SET is_primary = 0, version = version + 1 WHERE workspace_id = ? AND lead_id = ? AND ended_at IS NULL', [actor.workspaceId, leadId]);
+        database.run(`
+          INSERT INTO lead_contacts (id,workspace_id,lead_id,contact_id,relationship_type,is_primary,created_at)
+          VALUES (?,?,?,?,?,?,?)
+        `, [relationshipId, actor.workspaceId, leadId, contactId, relationshipType, isPrimary ? 1 : 0, idempotency.now]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'lead.contact_linked', entityType: 'lead', entityId: leadId,
+          after: { contactId, relationshipType, isPrimary: Boolean(isPrimary) }, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { relationshipId, leadId, contactId, relationshipType, isPrimary: Boolean(isPrimary) } } };
+      });
+    },
+
+    unlinkLeadContact({ actor, leadId, contactId, reason, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+          throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        }
+        const link = queryOne(database, 'SELECT * FROM lead_contacts WHERE workspace_id = ? AND lead_id = ? AND contact_id = ? AND ended_at IS NULL', [actor.workspaceId, leadId, contactId]);
+        if (!link) throw crmError(404, 'LEAD_CONTACT_NOT_FOUND', 'The active lead/contact relationship was not found.');
+        database.run(`
+          UPDATE lead_contacts SET ended_at = ?,ended_by_user_id = ?,is_primary = 0,version = version + 1
+          WHERE id = ? AND ended_at IS NULL
+        `, [idempotency.now, actor.actorId, link.id]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'lead.contact_unlinked', entityType: 'lead', entityId: leadId,
+          before: { contactId, relationshipType: link.relationship_type, isPrimary: Boolean(link.is_primary) },
+          reason, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { leadId, contactId, endedAt: idempotency.now } } };
+      });
+    },
+
     assignLead({ actor, leadId, assigneeUserId, reason, expectedVersion, idempotency, auditId }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may reassign leads.');
