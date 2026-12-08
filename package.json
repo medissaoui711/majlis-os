@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "test": "node tests/run.mjs && vitest run",
     "owner:bootstrap": "node server/cli/bootstrap-owner.mjs",
-    "owner:recover": "node server/cli/recover-owner.mjs"
+    "owner:recover": "node server/cli/recover-owner.mjs",
+    "db:backup": "node server/cli/backup-database.mjs"
   },
   "dependencies": {
     "express": "^5.3.0",
