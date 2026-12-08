@@ -1079,7 +1079,7 @@ export function createCrmStore(getDatabase, persist) {
           if (state.pending_recovery_operation_id !== operationId) {
             throw crmError(409, 'RECOVERY_ALREADY_PENDING', 'A previous owner recovery operation must be resumed first.');
           }
-          return { generation: state.pending_recovery_generation, resumed: true, workspaceId: state.workspace_id, ownerUserId: state.completed_by_user_id };
+          return { generation: state.pending_recovery_generation, resumed: true, backupHash: state.pending_backup_sha256, workspaceId: state.workspace_id, ownerUserId: state.completed_by_user_id };
         }
         if (state.recovery_secret_hash !== secretHash || state.recovery_secret_used_at
           || state.recovery_secret_generation !== state.security_generation_mirror
@@ -1091,9 +1091,9 @@ export function createCrmStore(getDatabase, persist) {
           UPDATE owner_bootstrap_state
           SET pending_recovery_operation_id = ?, pending_recovery_generation = ?,
               pending_password_hash = ?, pending_recovery_secret_hash = ?,
-              pending_recovery_secret_expires_at = ?
+              pending_recovery_secret_expires_at = ?,pending_backup_sha256 = ?
           WHERE id = 1 AND pending_recovery_operation_id IS NULL
-        `, [operationId, generation, newPasswordHash, newRecoverySecretHash, newRecoverySecretExpiresAt]);
+        `, [operationId, generation, newPasswordHash, newRecoverySecretHash, newRecoverySecretExpiresAt, backupHash]);
         database.run(`
           INSERT INTO audit_events (id,workspace_id,actor_user_id,actor_type,action,entity_type,entity_id,after_json,reason,occurred_at)
           VALUES (?,?,?,'local_admin','owner.recovery.started','owner_bootstrap',?,?,'Offline owner recovery prepared',?)
@@ -1107,6 +1107,7 @@ export function createCrmStore(getDatabase, persist) {
         const state = queryOne(database, 'SELECT * FROM owner_bootstrap_state WHERE id = 1');
         if (!state || state.pending_recovery_operation_id !== operationId
           || state.pending_recovery_generation !== generation
+          || state.pending_backup_sha256 !== backupHash
           || generation !== state.security_generation_mirror + 1) {
           throw crmError(409, 'RECOVERY_OPERATION_MISMATCH', 'The pending recovery operation does not match the security state.');
         }
@@ -1125,7 +1126,7 @@ export function createCrmStore(getDatabase, persist) {
               security_generation_mirror = ?,last_recovery_operation_id = ?,
               pending_recovery_operation_id = NULL,pending_recovery_generation = NULL,
               pending_password_hash = NULL,pending_recovery_secret_hash = NULL,
-              pending_recovery_secret_expires_at = NULL
+              pending_recovery_secret_expires_at = NULL,pending_backup_sha256 = NULL
           WHERE id = 1
         `, [state.pending_recovery_secret_hash, generation, state.pending_recovery_secret_expires_at, generation, operationId]);
         database.run(`
