@@ -1,0 +1,15 @@
+{
+  "council": "marketing",
+  "chief": "Chief of Staff",
+  "members": [
+    "Chief of Staff",
+    "Researcher",
+    "Strategist",
+    "Copywriter",
+    "Designer",
+    "Media Buyer",
+    "Sales",
+    "Support"
+  ],
+  "rule": "Chief is 1 of 8"
+}

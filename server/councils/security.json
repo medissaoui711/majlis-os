@@ -1,0 +1,19 @@
+{
+  "council": "security",
+  "chief": "Chief Security Architect",
+  "members": [
+    "Chief Security Architect",
+    "Vibe Coding Security",
+    "Application Security",
+    "Ethical Penetration Tester",
+    "Red Team",
+    "Blue Team",
+    "API Security",
+    "Cloud & Infra",
+    "DevSecOps & Supply Chain",
+    "AI & LLM Security",
+    "OWASP Auditor",
+    "Risk & Remediation"
+  ],
+  "rule": "Chief is 1 of 12"
+}

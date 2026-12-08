@@ -1,0 +1,16 @@
+{
+  "name": "majlis-os",
+  "version": "0.1.0",
+  "description": "Council OS - Marketing Council (8) + Security Council (12) - Bilingual EN/AR Desktop OS",
+  "type": "module",
+  "scripts": {
+    "dev": "node server/index.mjs",
+    "start": "node server/index.mjs",
+    "build": "echo build",
+    "typecheck": "echo typecheck",
+    "test": "node tests/run.mjs"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  }
+}
