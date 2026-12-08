@@ -659,7 +659,7 @@ export function createCrmStore(getDatabase, persist) {
       `);
     },
 
-    prepareOwnerRecovery({ operationId, secretHash, now, auditId, backupHash }) {
+    prepareOwnerRecovery({ operationId, secretHash, newPasswordHash, newRecoverySecretHash, newRecoverySecretExpiresAt, now, auditId, backupHash }) {
       return withTransaction(getDatabase, persist, (database) => {
         const state = queryOne(database, 'SELECT * FROM owner_bootstrap_state WHERE id = 1');
         if (!state || !state.completed_at || !state.completed_by_user_id) {
@@ -679,9 +679,11 @@ export function createCrmStore(getDatabase, persist) {
         const generation = state.security_generation_mirror + 1;
         database.run(`
           UPDATE owner_bootstrap_state
-          SET pending_recovery_operation_id = ?, pending_recovery_generation = ?
+          SET pending_recovery_operation_id = ?, pending_recovery_generation = ?,
+              pending_password_hash = ?, pending_recovery_secret_hash = ?,
+              pending_recovery_secret_expires_at = ?
           WHERE id = 1 AND pending_recovery_operation_id IS NULL
-        `, [operationId, generation]);
+        `, [operationId, generation, newPasswordHash, newRecoverySecretHash, newRecoverySecretExpiresAt]);
         database.run(`
           INSERT INTO audit_events (id,workspace_id,actor_user_id,actor_type,action,entity_type,entity_id,after_json,reason,occurred_at)
           VALUES (?,?,?,'local_admin','owner.recovery.started','owner_bootstrap',?,?,'Offline owner recovery prepared',?)
@@ -690,7 +692,7 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
-    completeOwnerRecovery({ operationId, generation, newPasswordHash, newRecoverySecretHash, newRecoverySecretExpiresAt, now, auditId, backupHash }) {
+    completeOwnerRecovery({ operationId, generation, now, auditId, backupHash }) {
       return withTransaction(getDatabase, persist, (database) => {
         const state = queryOne(database, 'SELECT * FROM owner_bootstrap_state WHERE id = 1');
         if (!state || state.pending_recovery_operation_id !== operationId
@@ -704,16 +706,18 @@ export function createCrmStore(getDatabase, persist) {
           ORDER BY rowid LIMIT 1
         `, [state.workspace_id]);
         if (!owner) throw crmError(409, 'OWNER_MEMBERSHIP_MISSING', 'The active Agency Owner membership is missing.');
-        database.run('UPDATE users SET password_hash = ?,updated_at = ? WHERE id = ?', [newPasswordHash, now, owner.user_id]);
+        database.run('UPDATE users SET password_hash = ?,updated_at = ? WHERE id = ?', [state.pending_password_hash, now, owner.user_id]);
         database.run('UPDATE auth_sessions SET revoked_at = ?,version = version + 1 WHERE user_id = ? AND revoked_at IS NULL', [now, owner.user_id]);
         database.run(`
           UPDATE owner_bootstrap_state
           SET recovery_secret_hash = ?,recovery_secret_generation = ?,
               recovery_secret_used_at = ?,recovery_secret_expires_at = ?,
               security_generation_mirror = ?,last_recovery_operation_id = ?,
-              pending_recovery_operation_id = NULL,pending_recovery_generation = NULL
+              pending_recovery_operation_id = NULL,pending_recovery_generation = NULL,
+              pending_password_hash = NULL,pending_recovery_secret_hash = NULL,
+              pending_recovery_secret_expires_at = NULL
           WHERE id = 1
-        `, [newRecoverySecretHash, generation, now, newRecoverySecretExpiresAt, generation, operationId]);
+        `, [state.pending_recovery_secret_hash, generation, now, state.pending_recovery_secret_expires_at, generation, operationId]);
         database.run(`
           INSERT INTO audit_events (id,workspace_id,actor_user_id,actor_type,action,entity_type,entity_id,before_json,after_json,reason,correlation_id,occurred_at)
           VALUES (?,?,?,'local_admin','owner.recovery.completed','owner_bootstrap',?,?,?,?,?,?)
