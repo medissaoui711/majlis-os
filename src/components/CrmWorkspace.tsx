@@ -91,6 +91,7 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
   const [grantScope, setGrantScope] = useState('client.read');
   const [grantReason, setGrantReason] = useState('');
   const [grantExpiresAt, setGrantExpiresAt] = useState('');
+  const [workspaceMembers, setWorkspaceMembers] = useState<{ id: string; email: string; displayName: string; role: string; status: string }[]>([]);
   const ar = locale === 'ar';
   const owner = role === 'agency_owner';
 
@@ -105,7 +106,15 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
       setError(reason instanceof Error ? reason.message : 'Unable to load clients.');
     } finally { setLoading(false); }
   }
-  useEffect(() => { void load(); }, []);
+  async function loadWorkspaceMembers() {
+    try {
+      const response = await fetch('/api/crm/workspace/members', { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load workspace members.'));
+      setWorkspaceMembers(data.data?.members || []);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load workspace members.'); }
+  }
+  useEffect(() => { void load(); if (owner) void loadWorkspaceMembers(); }, []);
 
   async function selectClient(client: Client) {
     setError('');
@@ -228,7 +237,10 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
       {owner && <div className="crm-client-detail">
         <h3>{ar ? 'صلاحيات الوصول إلى العميل' : 'Client access grants'}</h3>
         <form className="intake-form crm-compact-form" onSubmit={createGrant}>
-          <label>{ar ? 'معرّف المستخدم' : 'User ID'}<input required value={grantUserId} onChange={(event) => setGrantUserId(event.target.value)} /></label>
+          <label>{ar ? 'عضو الفريق' : 'Team member'}<select required value={grantUserId} onChange={(event) => setGrantUserId(event.target.value)}>
+            <option value="">{ar ? 'اختر عضواً' : 'Select a member'}</option>
+            {workspaceMembers.filter((member) => member.status === 'active' && member.role !== 'agency_owner').map((member) => <option key={member.id} value={member.id}>{member.displayName} · {member.email} · {member.role}</option>)}
+          </select></label>
           <label>{ar ? 'نطاق الصلاحية' : 'Permission scope'}<select value={grantScope} onChange={(event) => setGrantScope(event.target.value)}>
             {['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read'].map((scope) => <option key={scope} value={scope}>{scope}</option>)}
           </select></label>
