@@ -1274,7 +1274,7 @@ export function createCrmStore(getDatabase, persist) {
         const client = queryOne(database, 'SELECT id FROM clients WHERE workspace_id = ? AND id = ?', [actor.workspaceId, clientId]);
         const member = queryOne(database, "SELECT user_id FROM workspace_memberships WHERE workspace_id = ? AND user_id = ? AND status = 'active'", [actor.workspaceId, userId]);
         if (!client || !member) throw crmError(404, 'CLIENT_OR_MEMBER_NOT_FOUND', 'Client or active workspace member was not found.');
-        const allowed = new Set(['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition']);
+        const allowed = new Set(['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read']);
         if (!Array.isArray(scopes) || scopes.length < 1 || scopes.length > 9
           || new Set(scopes).size !== scopes.length || scopes.some((scope) => !allowed.has(scope))) {
           throw crmError(400, 'INVALID_GRANT_SCOPES', 'The grant scopes are invalid or duplicated.');
