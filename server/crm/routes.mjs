@@ -92,6 +92,148 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
   const router = Router();
   router.use(createRequireAuth({ crmStore, securityAnchor }));
 
+  router.get('/contacts', (req, res) => {
+    const search = req.query.q === undefined ? undefined : String(req.query.q);
+    if (search !== undefined && search.length > 100) return res.status(400).json({ error: { code: 'INVALID_SEARCH', message: 'Contact search is limited to 100 characters.' } });
+    try {
+      const contacts = crmStore.listContacts({ actor: req.auth, search });
+      return res.set('Cache-Control', 'no-store').json({ data: { contacts } });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/contacts', requireCsrf, (req, res) => {
+    const body = req.body;
+    const allowed = new Set(['firstName','lastName','email','phone','jobTitle']);
+    if (!hasOnlyKeys(body, allowed) || !validText(body.firstName, 1, 100)
+      || (body.lastName !== undefined && !validNullableText(body.lastName, 100))
+      || (body.email !== undefined && body.email !== null
+        && (typeof body.email !== 'string' || body.email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(body.email)))
+      || (body.phone !== undefined && !validNullableText(body.phone, 50))
+      || (body.jobTitle !== undefined && !validNullableText(body.jobTitle, 120))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The contact payload is invalid.' } });
+    }
+    try {
+      const result = crmStore.createContact({
+        actor: req.auth, payload: body,
+        idempotency: idempotencyMeta(req, '/contacts'),
+        contactId: randomUUID(), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/clients', requireCsrf, (req, res) => {
+    const body = req.body;
+    if (!hasOnlyKeys(body, new Set(['name','website','reason'])) || !validText(body.name, 1, 200)
+      || (body.website !== undefined && body.website !== null && (typeof body.website !== 'string' || body.website.length > 2048))
+      || (body.reason !== undefined && !validNullableText(body.reason, 1000))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The client payload is invalid.' } });
+    }
+    let websiteHost = null;
+    if (body.website) {
+      try {
+        const website = new URL(body.website);
+        if (!['http:','https:'].includes(website.protocol) || !website.hostname) throw new Error('invalid URL');
+        websiteHost = website.hostname.toLowerCase();
+      } catch {
+        return res.status(400).json({ error: { code: 'INVALID_WEBSITE', message: 'Client website must be a valid HTTP or HTTPS URL.' } });
+      }
+    }
+    try {
+      const result = crmStore.createClient({
+        actor: req.auth, payload: { name: body.name, websiteHost, reason: body.reason ?? null },
+        idempotency: idempotencyMeta(req, '/clients'), clientId: randomUUID(), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.patch('/clients/:clientId', requireCsrf, (req, res) => {
+    const body = req.body;
+    const version = expectedVersion(req);
+    if (!version) return res.status(428).json({ error: { code: 'IF_MATCH_REQUIRED', message: 'A valid If-Match entity version is required.' } });
+    if (!hasOnlyKeys(body, new Set(['name','website'])) || Object.keys(body).length === 0
+      || (body.name !== undefined && !validText(body.name, 1, 200))
+      || (body.website !== undefined && body.website !== null && (typeof body.website !== 'string' || body.website.length > 2048))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The client update payload is invalid.' } });
+    }
+    let websiteHost;
+    if (body.website !== undefined) {
+      if (body.website === null) websiteHost = null;
+      else {
+        try {
+          const website = new URL(body.website);
+          if (!['http:','https:'].includes(website.protocol) || !website.hostname) throw new Error('invalid URL');
+          websiteHost = website.hostname.toLowerCase();
+        } catch {
+          return res.status(400).json({ error: { code: 'INVALID_WEBSITE', message: 'Client website must be a valid HTTP or HTTPS URL.' } });
+        }
+      }
+    }
+    const changes = {};
+    if (body.name !== undefined) changes.name = body.name.trim();
+    if (body.website !== undefined) changes.websiteHost = websiteHost;
+    try {
+      const result = crmStore.updateClient({
+        actor: req.auth, clientId: req.params.clientId, expectedVersion: version,
+        changes, idempotency: idempotencyMeta(req, `/clients/${req.params.clientId}`), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/clients/:clientId/contacts', requireCsrf, (req, res) => {
+    const body = req.body;
+    if (!hasOnlyKeys(body, new Set(['contactId','relationshipTitle','isPrimary','isBillingContact','validFrom']))
+      || typeof body.contactId !== 'string'
+      || (body.relationshipTitle !== undefined && !validNullableText(body.relationshipTitle, 120))
+      || (body.isPrimary !== undefined && typeof body.isPrimary !== 'boolean')
+      || (body.isBillingContact !== undefined && typeof body.isBillingContact !== 'boolean')
+      || (body.validFrom !== undefined && !validUtcTimestamp(body.validFrom))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The client/contact relationship payload is invalid.' } });
+    }
+    const validFrom = body.validFrom ?? new Date().toISOString();
+    if (Date.parse(validFrom) > Date.now()) return res.status(422).json({ error: { code: 'INVALID_RELATIONSHIP_TIME', message: 'A relationship cannot start in the future.' } });
+    try {
+      const result = crmStore.linkClientContact({
+        actor: req.auth, clientId: req.params.clientId, contactId: body.contactId,
+        relationshipTitle: body.relationshipTitle ?? null, isPrimary: body.isPrimary === true,
+        isBillingContact: body.isBillingContact === true, validFrom,
+        idempotency: idempotencyMeta(req, `/clients/${req.params.clientId}/contacts`),
+        relationshipId: randomUUID(), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.delete('/clients/:clientId/contacts/:contactId', requireCsrf, (req, res) => {
+    const body = req.body;
+    if (!hasOnlyKeys(body, new Set(['reason'])) || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'A relationship closure reason is required.' } });
+    }
+    try {
+      const result = crmStore.unlinkClientContact({
+        actor: req.auth, clientId: req.params.clientId, contactId: req.params.contactId,
+        reason: body.reason.trim(),
+        idempotency: idempotencyMeta(req, `/clients/${req.params.clientId}/contacts/${req.params.contactId}`),
+        auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
   router.get('/clients', (req, res) => {
     try {
       const clients = crmStore.listClients({ actor: req.auth });
