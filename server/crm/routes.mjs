@@ -436,9 +436,9 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
 
   router.post('/clients/:clientId/access-grants', requireCsrf, (req, res) => {
     const body = req.body;
-    const scopes = new Set(['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition']);
+    const scopes = new Set(['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read']);
     if (!hasOnlyKeys(body, new Set(['userId','scopes','startsAt','expiresAt','reason']))
-      || typeof body.userId !== 'string' || !Array.isArray(body.scopes) || body.scopes.length < 1 || body.scopes.length > 9
+      || typeof body.userId !== 'string' || !Array.isArray(body.scopes) || body.scopes.length < 1 || body.scopes.length > 8
       || new Set(body.scopes).size !== body.scopes.length || body.scopes.some((scope) => typeof scope !== 'string' || !scopes.has(scope))
       || (body.startsAt !== undefined && !validUtcTimestamp(body.startsAt))
       || (body.expiresAt !== undefined && !validUtcTimestamp(body.expiresAt))
