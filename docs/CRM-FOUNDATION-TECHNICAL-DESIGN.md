@@ -312,7 +312,7 @@ The inspected API has no demonstrated authenticated principal. CRM implementatio
 
 **Transport policy (normative):**
 
-1. HTTPS is mandatory for every non-local connection, including browser-to-edge, proxy-to-origin, API, and administrative web traffic. The application rejects any authenticated request whose effective transport is not HTTPS.
+1. HTTPS is mandatory for every non-local connection, including browser-to-edge, proxy-to-origin, API, and administrative web traffic. The application rejects every non-local HTTP request before routing or authentication; it never permits an authenticated request over non-local HTTP.
 2. Plain HTTP is permitted only when the TCP peer and requested host are loopback/localhost: IPv4 127.0.0.0/8, IPv6 ::1, or the literal localhost. Private LAN addresses, RFC1918 addresses, link-local addresses, container bridge addresses, and arbitrary hostnames are not local exceptions.
 3. In deployed mode, the session cookie is always Secure; HttpOnly; SameSite=Lax; Path=/; with no Domain attribute and a __Host- name (for example, __Host-majlis_session). State-changing cookie-authenticated requests additionally require a CSRF token and an exact allowed Origin.
 4. For loopback-only development over HTTP, use a separate cookie name (for example, majlis_session_local) with HttpOnly; SameSite=Strict; Path=/, no Domain, and Secure omitted only because browsers cannot send Secure cookies over loopback HTTP. This local cookie is rejected whenever the request is not loopback. Deployed mode must never fall back to it.
