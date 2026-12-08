@@ -454,6 +454,10 @@ CREATE TABLE owner_bootstrap_state (
   recovery_secret_expires_at TEXT,
   security_generation_mirror INTEGER NOT NULL DEFAULT 0 CHECK (security_generation_mirror >= 0),
   last_recovery_operation_id TEXT,
+  pending_recovery_operation_id TEXT,
+  pending_recovery_generation INTEGER,
+  CHECK ((pending_recovery_operation_id IS NULL AND pending_recovery_generation IS NULL)
+      OR (pending_recovery_operation_id IS NOT NULL AND pending_recovery_generation = security_generation_mirror + 1)),
   CHECK ((completed_at IS NULL AND completed_by_user_id IS NULL)
       OR (completed_at IS NOT NULL AND completed_by_user_id IS NOT NULL)),
   CHECK (recovery_secret_generation IS NULL OR recovery_secret_generation >= 0),
