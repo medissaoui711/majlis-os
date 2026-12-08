@@ -125,7 +125,7 @@ export function createAuthRouter({ crmStore, securityAnchor }) {
     const session = crmStore.getSessionByTokenHash(hashOpaqueToken(token));
     if (!session || session.revoked_at || session.user_status !== 'active'
       || session.membership_status !== 'active' || session.workspace_status !== 'active'
-      || Date.parse(session.expires_at) <= Date.now()) {
+      || session.pending_recovery_operation_id || Date.parse(session.expires_at) <= Date.now()) {
       sendUnauthenticated(res);
       return null;
     }
@@ -175,7 +175,7 @@ export function createAuthRouter({ crmStore, securityAnchor }) {
       const user = crmStore.findUserForLogin(email);
       const validPassword = await verifyPassword(body.password, user?.password_hash || DUMMY_HASH);
       if (!user || user.user_status !== 'active' || user.membership_status !== 'active'
-        || user.workspace_id !== anchor.workspaceId
+        || user.workspace_id !== anchor.workspaceId || user.pending_recovery_operation_id
         || user.security_generation_mirror !== anchor.generation || !validPassword) {
         if (user?.workspace_id) {
           try { crmStore.recordAuthenticationFailure(user.workspace_id, new Date().toISOString(), randomUUID()); } catch { /* do not leak audit/storage errors to login callers */ }
@@ -254,7 +254,7 @@ export function createRequireAuth({ crmStore, securityAnchor }) {
     const session = crmStore.getSessionByTokenHash(hashOpaqueToken(token));
     if (!session || session.revoked_at || session.user_status !== 'active'
       || session.membership_status !== 'active' || session.workspace_status !== 'active'
-      || Date.parse(session.expires_at) <= Date.now()) return sendUnauthenticated(res);
+      || session.pending_recovery_operation_id || Date.parse(session.expires_at) <= Date.now()) return sendUnauthenticated(res);
     try {
       const anchor = securityAnchor.read();
       if (anchor.workspaceId !== session.workspace_id
