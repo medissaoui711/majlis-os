@@ -348,7 +348,7 @@ Roles:
 
 Permission identifiers are exact, case-sensitive, namespaced strings. V1 allowlists:
 
-- lead.read.assigned — intrinsic to active Sales membership; restricts visibility to leads assigned to actor.
+- lead.read.assigned — intrinsic to active Sales and Operator memberships; restricts visibility to leads assigned to the actor.
 - lead.read.all — owner-only workspace permission grant to an eligible Sales/Operator member; allows workspace lead visibility, but does not itself authorize conversion.
 - lead.convert — explicit owner-issued workspace permission grant; permits eligible Sales/Operator member to convert only a lead visible to that actor under lead.read.assigned or lead.read.all.
 - client.read, client.update_profile, contact.read, contact.link, activity.read, activity.create, activity.update_own, opportunity.read, opportunity.propose_transition — client-scoped grant scopes only.
@@ -455,6 +455,8 @@ Status mapping: 400 malformed input; 401 unauthenticated; 403 authenticated but 
 | PATCH | `/leads/{leadId}/assignment` | Owner assigns lead to an active workspace member with reason |
 | POST | `/leads/{leadId}/transitions` | Change lead status with reason |
 | POST | `/leads/{leadId}/duplicate-check` | Return candidate matches, no automatic merge |
+| POST | `/leads/{leadId}/contacts` | Link an existing contact to a lead |
+| DELETE | `/leads/{leadId}/contacts/{contactId}` | End a lead/contact relationship without deleting either record |
 | POST | `/leads/{leadId}/convert` | Atomic lead-to-client conversion |
 | GET | `/clients` | List only authorized clients |
 | POST | `/clients` | Create client manually with duplicate check |
@@ -463,7 +465,7 @@ Status mapping: 400 malformed input; 401 unauthenticated; 403 authenticated but 
 | GET | `/contacts` | Search contacts in authorized scope |
 | POST | `/contacts` | Create contact |
 | PATCH | `/contacts/{contactId}` | Update contact |
-| POST | `/clients/{clientId}/contacts` | Link an existing/new contact to a client |
+| POST | `/clients/{clientId}/contacts` | Link an existing contact to a client |
 | POST | `/leads/{leadId}/contacts` | Link an existing contact to a lead |
 | DELETE | `/leads/{leadId}/contacts/{contactId}` | End a lead/contact relationship without deleting either record |
 | GET | `/clients/{clientId}/access-grants` | Owner lists grants for this client |
@@ -627,6 +629,8 @@ This catalogue is normative with Sections 8.1–8.7. Every endpoint below requir
 | POST /contacts | firstName 1–100; optional lastName 1–100; optional nullable email max 254; optional nullable phone max 50; optional nullable jobTitle max 120 | Owner, or authorized Sales/Operator within workspace; client roles cannot create unattached workspace contacts; workspace/normalized fields derived | Contact + version | 400; 401; 403; 409 normalized email duplicate; audit contact.created |
 | PATCH /contacts/{contactId} | At least one of firstName 1–100, lastName 1–100, nullable email max 254, nullable phone max 50, nullable jobTitle max 120 | Owner or actor with authorized contact scope through at least one current client relationship; If-Match required | Contact + version | 400; 401; 403/404; 409 stale/email duplicate; audit contact.updated |
 | POST /clients/{clientId}/contacts | contactId UUID required; relationshipTitle optional nullable max 120; isPrimary optional boolean default false; isBillingContact optional boolean default false; validFrom optional nullable UTC (must not be future) | Owner or contact.link grant; contact/client same workspace; server derives relationship ID/actor | Relationship + version | 400; 401; 403/404; 409 active pair/primary/temporal overlap; audit client.contact_linked |
+| POST /leads/{leadId}/contacts | contactId UUID required; relationshipType enum decision_maker/billing/technical/other; isPrimary optional boolean default false | Owner or assigned Sales/Operator with lead visibility; Contact and Lead same workspace; actor/time derived | Lead-contact relationship + audit ID | 400; 401; 403/404; 409 duplicate link; audit lead.contact_linked |
+| DELETE /leads/{leadId}/contacts/{contactId} | reason 1–1000 required | Owner or assigned Sales/Operator with lead visibility; end relationship only | Ended lead-contact relationship + audit ID | 400; 401; 403/404; 409 not linked; audit lead.contact_unlinked |
 | DELETE /clients/{clientId}/contacts/{contactId} | reason 1–1000 required; If-Match required | Owner or contact.link grant; closes current relationship, does not delete contact | Closed relationship + audit ID | 400; 401; 403/404; 409 stale/not-current; audit client.contact_unlinked |
 | POST /opportunities | leadId UUID XOR clientId UUID; name 1–200; stage enum initial qualification/discovery; optional nullable amountMinor non-negative integer; optional nullable currency ISO 4217 required if amountMinor set; optional nullable expectedCloseDate YYYY-MM-DD | Owner or authorized Sales/Operator; referenced parent visible and same workspace; creator/owner derived | Opportunity + initial stage history | 400; 401; 403/404; 409 duplicate/state; 422 invalid amount/currency; audit opportunity.created |
 | PATCH /opportunities/{opportunityId} | At least one of name 1–200, nullable non-negative amountMinor, nullable currency ISO 4217, nullable expectedCloseDate, nullable closedReason 1–1000; stage cannot be patched | Owner or assigned Sales/Operator with opportunity scope; If-Match required | Opportunity + version | 400; 401; 403/404; 409 stale; audit opportunity.updated |
@@ -659,7 +663,7 @@ Every mutating route uses the common idempotency contract in Section 8.1. `owner
 Audit events are append-only through the application layer. Record at minimum:
 
 - authentication success/failure, session revoke, membership/role changes, first-owner bootstrap and owner recovery;
-- client access grant create/revoke/expiry and denied grant checks;
+- client access grant create/revoke/expiry and denied grant checks; workspace permission grant/revoke and denied lead.convert checks;
 - lead create/update/status transition/conversion;
 - duplicate candidate resolution and manual link decisions;
 - client/contact create/update/link/unlink/archive;
@@ -954,6 +958,10 @@ Run tests, security checks, migration compatibility, backup/restore drills, and 
 | CRM-DEC-07 | Backup storage location and numerical RPO/RTO | Require external backup copy and restore drill; numerical targets remain unset |
 | CRM-DEC-08 | Migration inventory and next sequence number | Re-enumerate migration directory immediately before implementation |
 | CRM-DEC-09 | Conflicting roadmap grouping/order across prior documents | The explicit ITRB-approved sequence in Section 1 is controlling; older phase groupings do not reorder or combine milestones. Reconcile source documents in a separate documentation task. |
+| CRM-DEC-10 | Exact authentication/session implementation and password-hash dependency | No CRM access until a separate authentication ADR and tested implementation exist. |
+| CRM-DEC-11 | Hardware-backed monotonic security anchor adapter and key custody | Require TPM-backed monotonic state where supported; otherwise separately protected signed checkpoint outside SQLite rollback domain; fail closed until verified. |
+| CRM-DEC-12 | Reverse proxy deployment topology and trusted proxy CIDRs | Direct TLS preferred; if proxy termination is used, explicit peer allowlist and header sanitization are mandatory. |
+| CRM-DEC-13 | Numerical RPO/RTO and backup retention | Owner decision required before production readiness; no numerical targets assumed. |
 | CRM-RISK-01 | Existing application has no demonstrated authenticated principal | High; blocks CRM endpoints until resolved |
 | CRM-RISK-02 | Current sql.js whole-file export persistence may become costly as data grows | Measure database size/write latency before production |
 | CRM-RISK-03 | Windows synchronization and backup/restore work remains open | Do not claim validated until raw evidence is supplied |
@@ -988,7 +996,15 @@ Please independently review:
 12. Definitive actor/assignee and Idempotency-Key API semantics.
 13. Exactly-one-parent Activity invariant and API contract.
 14. Grant indexes, membership-suspension behavior, and owner bootstrap/recovery acceptance tests.
+15. Exact conversion permission identifier, grantor authority, lead visibility, and revoke behavior.
+16. Mandatory HTTPS, loopback exception, cookie attributes, and trusted reverse-proxy boundary.
+17. All mutation endpoint schemas and response/error/audit contracts.
+18. Contact temporal indexes, half-open interval overlap controls, and concurrent update semantics.
+19. Multi-scope grant cardinality, atomicity, response shape, and revoke behavior.
+20. Monotonic security anchor, stale-backup quarantine, and recovery-forward protocol.
 
 **Requested decision:** APPROVE / APPROVE WITH CONDITIONS / CHANGES REQUESTED.
+
+**V0.3.0 submission boundary:** the finding matrix is the author's document-level self-assessment only. The independent ITRB retains exclusive authority to accept, partially accept, or reject any finding. CI success, if any, is not evidence that proposed controls are implemented or operational.
 
 **Reminder:** This document is a design proposal only. It does not authorize implementation, migration, production operation, or any claim that the CRM exists.
