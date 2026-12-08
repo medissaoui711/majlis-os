@@ -56,7 +56,7 @@
   "notifications": "Notifications",
   "intakeStarted": "Council intake started.",
   "intakeDescription": "Describe the request and define what the council should review.",
-  "memoryOnly": "Session memory only",
+  "storageLabel": "Local SQLite storage",
   "reviewTitle": "Review title",
   "reviewTitlePlaceholder": "e.g. Review the customer portal architecture",
   "reviewDescription": "Description",
@@ -71,9 +71,9 @@
   "intakeCreated": "Review intake created.",
   "duplicateReview": "This request was already received; the existing review is shown.",
   "intakeFailed": "Could not create the review. Please try again.",
-  "reviewsLoadError": "Could not load session reviews.",
+  "reviewsLoadError": "Could not load saved reviews.",
   "recentReviews": "Recent reviews",
-  "sessionMemoryNote": "These records exist only while this server process is running.",
+  "storageNote": "Reviews are stored locally in SQLite and remain available after server restarts.",
   "intakeStatus": "Intake",
-  "noReviews": "No reviews have been submitted in this session."
+  "noReviews": "No reviews have been submitted yet."
 }

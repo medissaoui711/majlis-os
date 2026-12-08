@@ -11,6 +11,7 @@ class MockWebSocket {
 
 describe('review intake UI', () => {
   beforeEach(() => {
+    localStorage.setItem('majlis-locale', 'en');
     vi.stubGlobal('WebSocket', MockWebSocket);
     vi.stubGlobal('crypto', { randomUUID: () => 'ui-intake-key-0001' });
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -46,7 +47,23 @@ describe('review intake UI', () => {
     vi.unstubAllGlobals();
   });
 
-  it('submits a review and renders the returned in-session record', async () => {
+  it('shows accurate SQLite persistence messaging in English and Arabic', async () => {
+    render(<AppProvider><App /></AppProvider>);
+
+    expect(await screen.findByText('Local SQLite storage')).toBeTruthy();
+    expect(screen.getByText('Reviews are stored locally in SQLite and remain available after server restarts.')).toBeTruthy();
+    expect(screen.queryByText('Session memory only')).toBeNull();
+    expect(screen.queryByText('These records exist only while this server process is running.')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'عربي' }));
+
+    expect(await screen.findByText('تخزين محلي عبر SQLite')).toBeTruthy();
+    expect(screen.getByText('تُحفظ المراجعات محلياً في SQLite وتظل متاحة بعد إعادة تشغيل الخادم.')).toBeTruthy();
+    expect(screen.queryByText('ذاكرة الجلسة فقط')).toBeNull();
+    expect(screen.queryByText('تظل هذه السجلات متاحة ما دامت عملية الخادم قيد التشغيل فقط.')).toBeNull();
+  });
+
+  it('submits a review and renders the returned saved record', async () => {
     render(<AppProvider><App /></AppProvider>);
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Review title' }), {
