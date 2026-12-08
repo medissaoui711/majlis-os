@@ -147,6 +147,70 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
     }
   });
 
+  router.post('/leads/:leadId/convert', requireCsrf, (req, res) => {
+    const body = req.body;
+    const allowed = new Set(['client','matchExistingClientId','createInitialOpportunity','opportunity','reason']);
+    if (!hasOnlyKeys(body, allowed) || !hasOnlyKeys(body.client, new Set(['name','website']))
+      || !validText(body.client.name, 1, 200)
+      || (body.client.website !== undefined && body.client.website !== null
+        && (typeof body.client.website !== 'string' || body.client.website.length > 2048))
+      || (body.matchExistingClientId !== undefined && body.matchExistingClientId !== null && typeof body.matchExistingClientId !== 'string')
+      || typeof body.createInitialOpportunity !== 'boolean'
+      || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The lead conversion payload is invalid.' } });
+    }
+    let websiteHost = null;
+    if (body.client.website) {
+      try {
+        const website = new URL(body.client.website);
+        if (!['http:','https:'].includes(website.protocol) || !website.hostname) throw new Error('invalid URL');
+        websiteHost = website.hostname.toLowerCase();
+      } catch {
+        return res.status(400).json({ error: { code: 'INVALID_WEBSITE', message: 'Client website must be a valid HTTP or HTTPS URL.' } });
+      }
+    }
+    let opportunity;
+    if (body.createInitialOpportunity) {
+      opportunity = body.opportunity;
+      if (!hasOnlyKeys(opportunity, new Set(['name','stage','amountMinor','currency','expectedCloseDate']))
+        || !validText(opportunity.name, 1, 200) || opportunity.stage !== 'discovery'
+        || (opportunity.amountMinor !== undefined && opportunity.amountMinor !== null
+          && (!Number.isSafeInteger(opportunity.amountMinor) || opportunity.amountMinor < 0))
+        || (opportunity.currency !== undefined && opportunity.currency !== null
+          && (typeof opportunity.currency !== 'string' || !/^[A-Z]{3}$/.test(opportunity.currency)))
+        || (opportunity.amountMinor !== undefined && opportunity.amountMinor !== null && !opportunity.currency)
+        || (opportunity.expectedCloseDate !== undefined && opportunity.expectedCloseDate !== null
+          && (typeof opportunity.expectedCloseDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(opportunity.expectedCloseDate)))) {
+        return res.status(400).json({ error: { code: 'INVALID_OPPORTUNITY', message: 'The initial opportunity payload is invalid.' } });
+      }
+    } else if (body.opportunity !== undefined) {
+      return res.status(400).json({ error: { code: 'INVALID_OPPORTUNITY', message: 'Opportunity details are allowed only when createInitialOpportunity is true.' } });
+    }
+    try {
+      const result = crmStore.convertLead({
+        actor: req.auth,
+        leadId: req.params.leadId,
+        payload: {
+          client: body.client,
+          websiteHost,
+          matchExistingClientId: body.matchExistingClientId ?? null,
+          createInitialOpportunity: body.createInitialOpportunity,
+          opportunity,
+          reason: body.reason.trim(),
+        },
+        idempotency: idempotencyMeta(req, `/leads/${req.params.leadId}/convert`),
+        ids: {
+          clientId: randomUUID(), opportunityId: randomUUID(), stageHistoryId: randomUUID(),
+          auditLeadAuditId: randomUUID(), auditClientAuditId: randomUUID(),
+          auditOpportunityAuditId: randomUUID(), outboxId: randomUUID(),
+        },
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
   router.get('/leads/:leadId', (req, res) => {
     const lead = crmStore.getLead({
       workspaceId: req.auth.workspaceId,
