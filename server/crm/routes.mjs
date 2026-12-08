@@ -181,6 +181,57 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
     }
   });
 
+  router.post('/leads/:leadId/duplicate-check', requireCsrf, (req, res) => {
+    if (!isPlainObject(req.body) || Object.keys(req.body).length !== 0) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'Duplicate-check accepts an empty request object.' } });
+    }
+    try {
+      const result = crmStore.duplicateCheckLead({ actor: req.auth, leadId: req.params.leadId });
+      return res.set('Cache-Control', 'no-store').json({ data: result });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/leads/:leadId/contacts', requireCsrf, (req, res) => {
+    const body = req.body;
+    if (!hasOnlyKeys(body, new Set(['contactId','relationshipType','isPrimary']))
+      || typeof body.contactId !== 'string'
+      || !['decision_maker','billing','technical','other'].includes(body.relationshipType)
+      || (body.isPrimary !== undefined && typeof body.isPrimary !== 'boolean')) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The lead/contact relationship payload is invalid.' } });
+    }
+    try {
+      const result = crmStore.linkLeadContact({
+        actor: req.auth, leadId: req.params.leadId, contactId: body.contactId,
+        relationshipType: body.relationshipType, isPrimary: body.isPrimary === true,
+        idempotency: idempotencyMeta(req, `/leads/${req.params.leadId}/contacts`),
+        auditId: randomUUID(), relationshipId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.delete('/leads/:leadId/contacts/:contactId', requireCsrf, (req, res) => {
+    const body = req.body;
+    if (!hasOnlyKeys(body, new Set(['reason'])) || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'An unlink reason is required.' } });
+    }
+    try {
+      const result = crmStore.unlinkLeadContact({
+        actor: req.auth, leadId: req.params.leadId, contactId: req.params.contactId,
+        reason: body.reason.trim(),
+        idempotency: idempotencyMeta(req, `/leads/${req.params.leadId}/contacts/${req.params.contactId}`),
+        auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
   router.patch('/leads/:leadId/assignment', requireCsrf, (req, res) => {
     const body = req.body;
     const version = expectedVersion(req);
