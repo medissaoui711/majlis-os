@@ -652,11 +652,9 @@ export function createCrmStore(getDatabase, persist) {
 
     getOwnerRecoveryState() {
       return queryOne(getDatabase(), `
-        SELECT obs.*, wm.user_id AS owner_user_id, u.status AS owner_status
+        SELECT obs.*, u.status AS owner_status
         FROM owner_bootstrap_state obs
-        LEFT JOIN workspace_memberships wm
-          ON wm.workspace_id = obs.workspace_id AND wm.role = 'agency_owner'
-        LEFT JOIN users u ON u.id = wm.user_id
+        LEFT JOIN users u ON u.id = obs.completed_by_user_id
         WHERE obs.id = 1
       `);
     },
