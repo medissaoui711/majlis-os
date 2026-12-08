@@ -231,6 +231,127 @@ function ContactWorkspace({ csrfToken, locale, role }: { csrfToken: string; loca
   </section>;
 }
 
+type Opportunity = { id: string; name: string; stageKey: string; clientName: string | null; leadCompanyName: string | null; amountMinor: number | null; currency: string | null; expectedCloseDate: string | null; version: number };
+type OpportunityDetail = Opportunity & { history: { id: string; fromStage: string | null; toStage: string; reason: string; occurredAt: string }[] };
+
+function OpportunityWorkspace({ csrfToken, locale, role }: { csrfToken: string; locale: 'en' | 'ar'; role: string }) {
+  const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
+  const [selected, setSelected] = useState<OpportunityDetail | null>(null);
+  const [toStage, setToStage] = useState('proposal');
+  const [reason, setReason] = useState('');
+  const [name, setName] = useState('');
+  const [amount, setAmount] = useState('');
+  const [currency, setCurrency] = useState('USD');
+  const [expectedCloseDate, setExpectedCloseDate] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(true);
+  const ar = locale === 'ar';
+  const owner = role === 'agency_owner';
+
+  async function load() {
+    setLoading(true);
+    try {
+      const response = await fetch('/api/crm/opportunities', { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load opportunities.'));
+      setOpportunities(data.data?.opportunities || []);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load opportunities.'); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void load(); }, []);
+
+  async function selectOpportunity(opportunity: Opportunity) {
+    setError('');
+    try {
+      const response = await fetch(`/api/crm/opportunities/${opportunity.id}`, { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load opportunity.'));
+      setSelected(data.data.opportunity);
+      setName(data.data.opportunity.name);
+      setAmount(data.data.opportunity.amountMinor === null ? '' : String(data.data.opportunity.amountMinor));
+      setCurrency(data.data.opportunity.currency || 'USD');
+      setExpectedCloseDate(data.data.opportunity.expectedCloseDate || '');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load opportunity.'); }
+  }
+
+  async function transition(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/opportunities/${selected.id}/transitions`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID(), 'If-Match': `"${selected.version}"` },
+        body: JSON.stringify({ toStage, reason }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to transition opportunity.'));
+      setReason(''); setNotice(ar ? 'تم تحديث مرحلة الفرصة.' : 'Opportunity stage updated.');
+      await load();
+      const refreshed = opportunities.find((item) => item.id === selected.id) || selected;
+      await selectOpportunity({ ...refreshed, stageKey: toStage, version: data.data.version });
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to transition opportunity.'); }
+  }
+
+  async function update(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+    setError(''); setNotice('');
+    const amountMinor = amount.trim() === '' ? null : Number(amount);
+    try {
+      const response = await fetch(`/api/crm/opportunities/${selected.id}`, {
+        method: 'PATCH', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID(), 'If-Match': `"${selected.version}"` },
+        body: JSON.stringify({
+          name, amountMinor, currency: amountMinor === null ? null : currency,
+          expectedCloseDate: expectedCloseDate || null,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to update opportunity.'));
+      setNotice(ar ? 'تم حفظ بيانات الفرصة.' : 'Opportunity details saved.');
+      await load();
+      await selectOpportunity({ ...selected, name, amountMinor, currency: amountMinor === null ? null : currency, expectedCloseDate: expectedCloseDate || null, version: data.data.opportunity.version });
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to update opportunity.'); }
+  }
+
+  return <section className="panel crm-entity-panel">
+    <div className="panel-heading"><div><h2>{ar ? 'الفرص التجارية' : 'Opportunities'}</h2><p>{ar ? 'متابعة مراحل خط المبيعات والنتائج التجارية.' : 'Track sales pipeline stages and commercial outcomes.'}</p></div><span className="protected-pill">{opportunities.length}</span></div>
+    {loading ? <div className="reviews-empty">{ar ? 'جارٍ التحميل…' : 'Loading…'}</div> : <div className="crm-entity-list">
+      {opportunities.map((opportunity) => <button key={opportunity.id} className={selected?.id === opportunity.id ? 'crm-entity-item selected' : 'crm-entity-item'} onClick={() => void selectOpportunity(opportunity)}>
+        <span><strong>{opportunity.name}</strong><small>{opportunity.clientName || opportunity.leadCompanyName || ''} · {opportunity.stageKey}</small></span>
+        <span>{opportunity.amountMinor === null ? '—' : `${opportunity.amountMinor} ${opportunity.currency}`}</span>
+      </button>)}
+      {!opportunities.length && <div className="reviews-empty">{ar ? 'لا توجد فرص بعد. تُنشأ الفرصة الأولية عند تحويل Lead مؤهل.' : 'No opportunities yet. An initial opportunity is created when a qualified Lead is converted.'}</div>}
+    </div>}
+    {selected && <div className="crm-client-detail">
+      <h3>{selected.name}</h3>
+      <p>{selected.clientName || selected.leadCompanyName || selected.id} · {selected.stageKey}</p>
+      {!['won','lost'].includes(selected.stageKey) && <form className="intake-form crm-compact-form" onSubmit={update}>
+        <label>{ar ? 'اسم الفرصة' : 'Opportunity name'}<input required maxLength={200} value={name} onChange={(event) => setName(event.target.value)} /></label>
+        <label>{ar ? 'القيمة بالوحدة الصغرى' : 'Amount in minor units'}<input type="number" min="0" step="1" value={amount} onChange={(event) => setAmount(event.target.value)} /></label>
+        <label>{ar ? 'العملة' : 'Currency'}<input maxLength={3} value={currency} onChange={(event) => setCurrency(event.target.value.toUpperCase())} disabled={!amount.trim()} /></label>
+        <label>{ar ? 'تاريخ الإغلاق المتوقع' : 'Expected close date'}<input type="date" value={expectedCloseDate} onChange={(event) => setExpectedCloseDate(event.target.value)} /></label>
+        <div className="intake-footer"><span>{ar ? 'حفظ البيانات التجارية' : 'Save commercial details'}</span><button className="button outline" type="submit">{ar ? 'حفظ' : 'Save'}</button></div>
+      </form>}
+      <form className="intake-form crm-compact-form" onSubmit={transition}>
+        <label>{ar ? 'المرحلة التالية' : 'Next stage'}<select value={toStage} onChange={(event) => setToStage(event.target.value)}>
+          {['qualification','discovery','proposal','negotiation','won','lost'].filter((stage) => stage !== selected.stageKey).map((stage) => <option key={stage} value={stage}>{stage}</option>)}
+        </select></label>
+        <label>{ar ? 'سبب الانتقال' : 'Transition reason'}<input required maxLength={1000} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+        <div className="intake-footer"><span>{toStage === 'won' && !owner ? (ar ? 'اعتماد المالك مطلوب للفوز' : 'Owner confirmation required to mark won') : ar ? 'يُسجل كل انتقال في سجل التدقيق' : 'Every transition is audited'}</span><button className="button primary" type="submit">{ar ? 'تحديث المرحلة' : 'Change stage'}</button></div>
+      </form>
+      <h4>{ar ? 'سجل المراحل' : 'Stage history'}</h4>
+      {selected.history.map((entry) => <div className="crm-contact-row" key={entry.id}>
+        <span><strong>{entry.fromStage || 'Created'} → {entry.toStage}</strong><small>{entry.reason}</small></span><small>{new Date(entry.occurredAt).toLocaleDateString()}</small>
+      </div>)}
+    </div>}
+    {error && <div className="notice error-notice" role="alert">{error}</div>}
+    {notice && <div className="notice" role="status">{notice}</div>}
+  </section>;
+}
+
 export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   user: AuthUser;
   csrfToken: string;
