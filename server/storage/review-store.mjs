@@ -1,4 +1,5 @@
 import initSqlJs from 'sql.js';
+import { createCrmStore } from './crm-store.mjs';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -205,6 +206,19 @@ export async function createReviewStore() {
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
     const insertIdempotencyKey = 'INSERT INTO idempotency_keys (key, review_id, created_at) VALUES (?, ?, ?)';
+    function persistCurrentDatabase() {
+      try {
+        persistDatabase(database, databasePath, dataDirectory);
+      } catch (error) {
+        database.close();
+        database = new SQL.Database(new Uint8Array(readFileSync(databasePath)));
+        database.run('PRAGMA foreign_keys = ON');
+        database.run('PRAGMA synchronous = FULL');
+        throw error;
+      }
+    }
+
+    const crmStore = createCrmStore(() => database, persistCurrentDatabase);
     const pruneReviews = `
       DELETE FROM reviews
       WHERE id IN (
@@ -217,6 +231,7 @@ export async function createReviewStore() {
     return Object.freeze({
       kind: 'sqlite-local',
       databasePath,
+      crm: crmStore,
       listReviews() {
         return queryAll(database, 'SELECT * FROM reviews ORDER BY created_at DESC, rowid DESC').map(mapReview);
       },
@@ -247,15 +262,7 @@ export async function createReviewStore() {
           database.run('COMMIT');
           committed = true;
 
-          try {
-            persistDatabase(database, databasePath, dataDirectory);
-          } catch (error) {
-            database.close();
-            database = new SQL.Database(new Uint8Array(readFileSync(databasePath)));
-            database.run('PRAGMA foreign_keys = ON');
-            database.run('PRAGMA synchronous = FULL');
-            throw error;
-          }
+          persistCurrentDatabase();
           return { review, duplicate: false };
         } catch (error) {
           if (!committed) database.run('ROLLBACK');
