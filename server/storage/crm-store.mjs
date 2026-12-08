@@ -662,6 +662,158 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    listActivities({ actor, leadId, clientId, opportunityId, contactId, contextClientId, limit = 100 }) {
+      const now = new Date().toISOString();
+      const clauses = ['a.workspace_id = ?'];
+      const values = [actor.workspaceId];
+      if (leadId) { clauses.push('a.lead_id = ?'); values.push(leadId); }
+      if (clientId) { clauses.push('a.client_id = ?'); values.push(clientId); }
+      if (opportunityId) { clauses.push('a.opportunity_id = ?'); values.push(opportunityId); }
+      if (contactId) { clauses.push('a.contact_id = ?'); values.push(contactId); }
+      if (contextClientId) { clauses.push('a.context_client_id = ?'); values.push(contextClientId); }
+      if (actor.role !== 'agency_owner') {
+        clauses.push(`(
+          EXISTS (SELECT 1 FROM leads l WHERE l.workspace_id = a.workspace_id AND l.id = a.lead_id
+            AND (l.owner_user_id = ? OR EXISTS (SELECT 1 FROM workspace_permission_grants g WHERE g.workspace_id = a.workspace_id
+              AND g.subject_user_id = ? AND g.permission_key = 'lead.read.all' AND g.status = 'active'
+              AND (g.expires_at IS NULL OR g.expires_at > ?))))
+          OR EXISTS (SELECT 1 FROM opportunities o WHERE o.workspace_id = a.workspace_id AND o.id = a.opportunity_id AND o.owner_user_id = ?)
+          OR (a.client_id IS NOT NULL AND EXISTS (SELECT 1 FROM client_access_grants g WHERE g.workspace_id = a.workspace_id
+            AND g.client_id = a.client_id AND g.subject_user_id = ? AND g.status = 'active'
+            AND g.scope_key IN ('client.read','activity.read')
+            AND (g.starts_at IS NULL OR g.starts_at <= ?) AND (g.expires_at IS NULL OR g.expires_at > ?)))
+          OR (a.contact_id IS NOT NULL AND EXISTS (SELECT 1 FROM client_access_grants g WHERE g.workspace_id = a.workspace_id
+            AND g.client_id = a.context_client_id AND g.subject_user_id = ? AND g.status = 'active'
+            AND g.scope_key IN ('client.read','activity.read')
+            AND (g.starts_at IS NULL OR g.starts_at <= ?) AND (g.expires_at IS NULL OR g.expires_at > ?)))
+        )`);
+        values.push(actor.actorId, actor.actorId, now, actor.actorId, actor.actorId, now, now, actor.actorId, now, now);
+      }
+      values.push(Math.min(Math.max(Number(limit) || 100, 1), 100));
+      return queryAll(getDatabase(), `
+        SELECT a.* FROM activities a WHERE ${clauses.join(' AND ')}
+        ORDER BY a.created_at DESC,a.id DESC LIMIT ?
+      `, values).map((row) => ({
+        id: row.id, leadId: row.lead_id, clientId: row.client_id, contactId: row.contact_id,
+        contextClientId: row.context_client_id, opportunityId: row.opportunity_id,
+        type: row.type, summary: row.summary, dueAt: row.due_at,
+        completedAt: row.completed_at, completedByUserId: row.completed_by_user_id,
+        createdByUserId: row.created_by_user_id, createdAt: row.created_at,
+        updatedAt: row.updated_at, version: row.version,
+      }));
+    },
+
+    getActivity({ actor, activityId }) {
+      const activity = this.listActivities({ actor, limit: 100 }).find((row) => row.id === activityId);
+      return activity || null;
+    },
+
+    createActivity({ actor, parent, type, summary, dueAt, idempotency, activityId, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (parent.type === 'lead') {
+          const lead = queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, parent.id]);
+          if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId)) throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        } else if (parent.type === 'client') {
+          const client = queryOne(database, 'SELECT id FROM clients WHERE workspace_id = ? AND id = ?', [actor.workspaceId, parent.id]);
+          if (!client) throw crmError(404, 'CLIENT_NOT_FOUND', 'Client was not found.');
+          if (actor.role !== 'agency_owner' && !hasClientGrant(database, actor.workspaceId, parent.id, actor.actorId, ['activity.create'], idempotency.now)) {
+            throw crmError(403, 'ACTIVITY_CREATE_FORBIDDEN', 'The actor does not have activity.create scope for this client.');
+          }
+        } else if (parent.type === 'contact') {
+          const client = queryOne(database, 'SELECT id FROM clients WHERE workspace_id = ? AND id = ?', [actor.workspaceId, parent.clientId]);
+          const contact = queryOne(database, 'SELECT id FROM contacts WHERE workspace_id = ? AND id = ?', [actor.workspaceId, parent.id]);
+          const relationship = queryOne(database, 'SELECT id FROM client_contacts WHERE workspace_id = ? AND client_id = ? AND contact_id = ? AND valid_to IS NULL', [actor.workspaceId, parent.clientId, parent.id]);
+          if (!client || !contact || !relationship) throw crmError(404, 'CONTACT_RELATIONSHIP_NOT_FOUND', 'The contact/client relationship was not found.');
+          if (actor.role !== 'agency_owner' && !hasClientGrant(database, actor.workspaceId, parent.clientId, actor.actorId, ['activity.create'], idempotency.now)) {
+            throw crmError(403, 'ACTIVITY_CREATE_FORBIDDEN', 'The actor does not have activity.create scope for this client.');
+          }
+        } else if (parent.type === 'opportunity') {
+          const opportunity = queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, parent.id]);
+          if (!opportunity || (actor.role !== 'agency_owner' && opportunity.owner_user_id !== actor.actorId)) throw crmError(404, 'OPPORTUNITY_NOT_FOUND', 'Opportunity was not found.');
+        } else {
+          throw crmError(400, 'INVALID_ACTIVITY_PARENT', 'Exactly one supported Activity parent is required.');
+        }
+        database.run(`
+          INSERT INTO activities (
+            id,workspace_id,lead_id,client_id,contact_id,context_client_id,opportunity_id,
+            type,summary,due_at,created_by_user_id,created_at,updated_at,version
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1)
+        `, [
+          activityId, actor.workspaceId, parent.type === 'lead' ? parent.id : null,
+          parent.type === 'client' ? parent.id : null, parent.type === 'contact' ? parent.id : null,
+          parent.type === 'contact' ? parent.clientId : null, parent.type === 'opportunity' ? parent.id : null,
+          type, summary.trim(), dueAt ?? null, actor.actorId, idempotency.now, idempotency.now,
+        ]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'activity.created', entityType: 'activity', entityId: activityId,
+          after: { id: activityId, parent, type, summary: summary.trim(), dueAt: dueAt ?? null }, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { activity: {
+          id: activityId, parent, type, summary: summary.trim(), dueAt: dueAt ?? null,
+          completedAt: null, createdByUserId: actor.actorId, createdAt: idempotency.now, version: 1,
+        } } } };
+      });
+    },
+
+    updateActivity({ actor, activityId, expectedVersion, changes, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const activity = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
+        if (!activity) throw crmError(404, 'ACTIVITY_NOT_FOUND', 'Activity was not found.');
+        if (activity.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The activity has changed since it was loaded.');
+        const canUpdate = actor.role === 'agency_owner'
+          || (activity.created_by_user_id === actor.actorId && (
+            (activity.lead_id && queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId)
+            || (activity.opportunity_id && queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId)
+            || (activity.client_id && hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['activity.update_own'], idempotency.now))
+            || (activity.contact_id && hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], idempotency.now))
+          ));
+        if (!canUpdate) throw crmError(403, 'ACTIVITY_UPDATE_FORBIDDEN', 'The actor cannot update this Activity.');
+        if (activity.completed_at) throw crmError(409, 'ACTIVITY_ALREADY_COMPLETED', 'A completed Activity cannot be edited.');
+        const summary = Object.hasOwn(changes, 'summary') ? changes.summary.trim() : activity.summary;
+        const dueAt = Object.hasOwn(changes, 'dueAt') ? changes.dueAt : activity.due_at;
+        database.run('UPDATE activities SET summary = ?,due_at = ?,updated_at = ?,version = version + 1 WHERE workspace_id = ? AND id = ? AND version = ?', [
+          summary, dueAt, idempotency.now, actor.workspaceId, activityId, expectedVersion,
+        ]);
+        const updated = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'activity.updated', entityType: 'activity', entityId: activityId,
+          before: { summary: activity.summary, dueAt: activity.due_at, version: activity.version },
+          after: { summary, dueAt, version: updated.version }, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { activity: {
+          id: updated.id, summary: updated.summary, dueAt: updated.due_at, version: updated.version,
+        } } } };
+      });
+    },
+
+    completeActivity({ actor, activityId, idempotency, auditId, reason }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const activity = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
+        if (!activity) throw crmError(404, 'ACTIVITY_NOT_FOUND', 'Activity was not found.');
+        if (activity.completed_at) return { status: 200, body: { data: { activityId, completedAt: activity.completed_at, completedByUserId: activity.completed_by_user_id } } };
+        const canComplete = actor.role === 'agency_owner'
+          || (activity.created_by_user_id === actor.actorId && (
+            (activity.lead_id && queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId)
+            || (activity.opportunity_id && queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId)
+            || (activity.client_id && hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['activity.update_own'], idempotency.now))
+            || (activity.contact_id && hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], idempotency.now))
+          ));
+        if (!canComplete) throw crmError(403, 'ACTIVITY_COMPLETE_FORBIDDEN', 'The actor cannot complete this Activity.');
+        database.run('UPDATE activities SET completed_at = ?,completed_by_user_id = ?,updated_at = ?,version = version + 1 WHERE workspace_id = ? AND id = ?', [
+          idempotency.now, actor.actorId, idempotency.now, actor.workspaceId, activityId,
+        ]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'activity.completed', entityType: 'activity', entityId: activityId,
+          before: { completedAt: null }, after: { completedAt: idempotency.now, completedByUserId: actor.actorId },
+          reason, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { activityId, completedAt: idempotency.now, completedByUserId: actor.actorId } } };
+      });
+    },
+
     createClient({ actor, payload, idempotency, clientId, auditId }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may create clients directly.');
