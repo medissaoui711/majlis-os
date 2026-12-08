@@ -16,7 +16,7 @@ type Review = {
 };
 
 function MainViewOutlet() {
-  const { council, events, activeMember, t } = useAppContext();
+  const { events, activeMember, t } = useAppContext();
   const { requestApproval } = useReviewerGate();
   const [notice, setNotice] = useState('');
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -27,8 +27,7 @@ function MainViewOutlet() {
   const [submitting, setSubmitting] = useState(false);
   const [intakeError, setIntakeError] = useState('');
   const idempotencyKey = useRef<string | null>(null);
-  const current = councils[council];
-  const security = council === 'security';
+  const current = councils.marketing;
 
   useEffect(() => {
     let active = true;
@@ -53,7 +52,7 @@ function MainViewOutlet() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title, description, scope, council,
+          title, description, scope, council: 'marketing',
           stack: stack.split(',').map((item) => item.trim()).filter(Boolean),
           idempotencyKey: idempotencyKey.current,
         }),
@@ -91,8 +90,8 @@ function MainViewOutlet() {
   }
 
   return <div className="dashboard">
-    <div className="welcome-row"><div><div className="eyebrow">{t('workspaceOverview')}</div><h1>{security ? t('securityCouncil') : t('marketingCouncil')}</h1><p>{security ? t('securitySubtitle') : t('marketingSubtitle')}</p></div></div>
-    <section className="selected-member-card" aria-live="polite"><span>{t('activeCouncilMember')}</span><strong>{activeMember}</strong><small>{t('seat')} {current.members.indexOf(activeMember) + 1} {t('of')} {current.members.length}</small></section>
+    <div className="welcome-row"><div><div className="eyebrow">{t('workspaceOverview')}</div><h1>{t('marketingCouncil')}</h1><p>{t('marketingSubtitle')}</p></div></div>
+    <section className="selected-member-card" aria-live="polite"><span>{t('activeTeamMember')}</span><strong>{activeMember}</strong><small>{t('seat')} {current.members.indexOf(activeMember) + 1} {t('of')} {current.members.length}</small></section>
 
     <section className="panel intake-panel" aria-labelledby="intake-title">
       <div className="panel-heading"><div><h2 id="intake-title">{t('newReview')}</h2><p>{t('intakeDescription')}</p></div><span className="protected-pill">{t('storageLabel')}</span></div>
@@ -101,17 +100,17 @@ function MainViewOutlet() {
         <label>{t('reviewDescription')}<textarea required minLength={10} maxLength={2000} rows={3} value={description} onChange={(event) => setDescription(event.target.value)} placeholder={t('reviewDescriptionPlaceholder')} /></label>
         <label>{t('reviewScope')}<textarea required minLength={10} maxLength={2000} rows={3} value={scope} onChange={(event) => setScope(event.target.value)} placeholder={t('reviewScopePlaceholder')} /></label>
         <label>{t('technologiesOptional')}<input value={stack} onChange={(event) => setStack(event.target.value)} placeholder={t('technologiesPlaceholder')} /></label>
-        <div className="intake-footer"><span>{security ? t('securityCouncil') : t('marketingCouncil')} · {t('selectedCouncil')}</span><button className="button primary" type="submit" disabled={submitting}>{submitting ? t('submitting') : t('createReview')}</button></div>
+        <div className="intake-footer"><span>{t('marketingCouncil')} · {t('selectedTeam')}</span><button className="button primary" type="submit" disabled={submitting}>{submitting ? t('submitting') : t('createReview')}</button></div>
       </form>
       {intakeError && <div className="notice error-notice" role="alert">{intakeError}</div>}
       {notice && <div className="notice" role="status">{notice}</div>}
     </section>
 
     <section className="panel reviews-panel"><div className="panel-heading"><div><h2>{t('recentReviews')}</h2><p>{t('storageNote')}</p></div><span className="protected-pill">{reviews.length}</span></div>
-      {reviews.length ? <div className="review-list">{reviews.map((review) => <article className="review-item" key={review.id}><div className="review-item-heading"><strong>{review.title}</strong><span className="review-status">{t('intakeStatus')}</span></div><p>{review.description}</p><small>{review.council === 'security' ? t('securityCouncil') : t('marketingCouncil')} · {new Date(review.createdAt).toLocaleString()}</small></article>)}</div> : <div className="reviews-empty">{t('noReviews')}</div>}
+      {reviews.length ? <div className="review-list">{reviews.map((review) => <article className="review-item" key={review.id}><div className="review-item-heading"><strong>{review.title}</strong><span className="review-status">{t('intakeStatus')}</span></div><p>{review.description}</p><small>{review.council === 'security' ? t('archivedSecurityReview') : t('marketingCouncil')} · {new Date(review.createdAt).toLocaleString()}</small></article>)}</div> : <div className="reviews-empty">{t('noReviews')}</div>}
     </section>
 
-    <section className="summary-grid"><article className="summary-card"><div className="summary-top"><span className="card-icon purple">◈</span><span className="card-label">{t('councilSize')}</span></div><strong>{current.members.length}<small> {t('specialists')}</small></strong><p>{current.chief} · {t('chiefIsMember')}</p></article><article className="summary-card"><div className="summary-top"><span className="card-icon green">✓</span><span className="card-label">{t('governance')}</span></div><strong>{t('chiefDecision')}</strong><p>{t('governanceDescription')}</p></article><article className="summary-card"><div className="summary-top"><span className="card-icon amber">◷</span><span className="card-label">{t('reviewGate')}</span></div><strong>{t('humanApproval')}</strong><p>{t('gateDescription')}</p></article></section>
+    <section className="summary-grid"><article className="summary-card"><div className="summary-top"><span className="card-icon purple">◈</span><span className="card-label">{t('teamSize')}</span></div><strong>{current.members.length}<small> {t('specialists')}</small></strong><p>{current.chief} · {t('chiefIsMember')}</p></article><article className="summary-card"><div className="summary-top"><span className="card-icon green">✓</span><span className="card-label">{t('governance')}</span></div><strong>{t('chiefDecision')}</strong><p>{t('governanceDescription')}</p></article><article className="summary-card"><div className="summary-top"><span className="card-icon amber">◷</span><span className="card-label">{t('reviewGate')}</span></div><strong>{t('humanApproval')}</strong><p>{t('gateDescription')}</p></article></section>
     <div className="content-grid"><section className="panel"><div className="panel-heading"><div><h2>{t('riskyActions')}</h2><p>{t('riskyActionsHint')}</p></div><span className="protected-pill">▣ {t('protected')}</span></div><div className="action-list">{samples.map((item) => <div className="action-row" key={item.type}><span className="action-icon">{item.icon}</span><div className="action-copy"><b>{item.title}</b><span>{item.detail}</span></div><button className="button small-button" onClick={() => void askForReview(item)}>{t('requestReview')} <span>→</span></button></div>)}</div></section>
     <section className="panel activity-panel"><div className="panel-heading"><div><h2>{t('activity')}</h2><p>{t('realtimeActivity')}</p></div><span className="pulse"><i/></span></div>{events.length ? <div className="activity-list">{events.slice(0, 4).map((event, i) => <div className="activity-row" key={event.at + i}><span className="timeline-dot"/><div><b>{event.type.replaceAll('.', ' ')}</b><small>{new Date(event.at).toLocaleTimeString()}</small></div></div>)}</div> : <div className="empty-activity"><div className="empty-orbit">◌</div><b>{t('readyForActivity')}</b><span>{t('activityHint')}</span></div>}<div className="phase-note"><span>✦</span><div><b>{t('phaseOne')}</b><span>{t('phaseOneNote')}</span></div></div></section></div>
     <div className="footnote"><span>◈</span>{t('finalDecisionNote')}</div>
