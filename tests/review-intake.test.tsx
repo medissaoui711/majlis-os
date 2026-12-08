@@ -11,6 +11,7 @@ class MockWebSocket {
 
 describe('review intake UI', () => {
   beforeEach(() => {
+    localStorage.setItem('majlis-locale', 'en');
     vi.stubGlobal('WebSocket', MockWebSocket);
     vi.stubGlobal('crypto', { randomUUID: () => 'ui-intake-key-0001' });
     vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
