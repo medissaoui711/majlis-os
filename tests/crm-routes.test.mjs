@@ -236,6 +236,8 @@ describe('CRM HTTP API', () => {
     expect(events.map((event) => event.action)).toContain('opportunity.created');
     expect(events[0].before).toBeNull();
     expect(events[0].after).toBeNull(); // Non-owner audit readers receive metadata only.
+    const membershipAudit = await fetch(`${base}/api/crm/audit-events?entityType=workspace_membership`, { headers: { Cookie: cookie } });
+    expect(membershipAudit.status).toBe(200);
   });
 
 });
