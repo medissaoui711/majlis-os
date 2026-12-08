@@ -76,3 +76,6 @@ html[dir=rtl] .intake-form input,html[dir=rtl] .intake-form textarea{text-align:
 .crm-lead-row .button{flex:none}
 .crm-duplicate-result{max-height:220px;overflow:auto;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--soft);color:var(--ink);font-size:9px;white-space:pre-wrap;overflow-wrap:anywhere}
 .crm-entity-panel h3,.crm-entity-panel h4{margin:4px 0 8px;font-size:12px}
+
+.crm-full-field{grid-column:1/-1}
+.crm-full-field textarea{width:100%;resize:vertical;min-height:60px;border:1px solid var(--line);border-radius:8px;background:var(--soft);color:var(--ink);font:inherit;font-size:11px;padding:10px 11px;outline:none}
