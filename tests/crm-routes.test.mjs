@@ -32,6 +32,12 @@ beforeEach(async () => {
     VALUES ('${userId}','sales@example.test','sales@example.test','Sales User','hash','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
   database.run(`INSERT INTO workspace_memberships (workspace_id,user_id,role,status,created_at,updated_at)
     VALUES ('${workspaceId}','${userId}','sales','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
+  database.run(`INSERT INTO users (id,email,normalized_email,display_name,password_hash,status,created_at,updated_at)
+    VALUES ('00000000-0000-4000-8000-000000000010','owner@example.test','owner@example.test','Owner','hash','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
+  database.run(`INSERT INTO workspace_memberships (workspace_id,user_id,role,status,created_at,updated_at)
+    VALUES ('${workspaceId}','00000000-0000-4000-8000-000000000010','agency_owner','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
+  database.run(`INSERT INTO workspace_permission_grants (id,workspace_id,subject_user_id,permission_key,granted_by_user_id,status,created_at,reason)
+    VALUES ('grant-lead-convert','${workspaceId}','${userId}','lead.convert','00000000-0000-4000-8000-000000000010','active','2026-01-01T00:00:00.000Z','API integration test grant')`);
   store = createCrmStore(() => database, () => {});
   sessionToken = 'session-token-for-crm-api-test-000000000000000000000000000000';
   csrfToken = 'csrf-token-for-crm-api-test-000000000000000000000000000000';
@@ -126,6 +132,52 @@ describe('CRM HTTP API', () => {
       body: JSON.stringify({ completed: true, reason: 'Follow-up completed.' }),
     });
     expect(activityComplete.status).toBe(200);
+
+    database.run("UPDATE leads SET status = 'qualified',qualification_outcome = 'Need and budget confirmed' WHERE id = ?", [createdData.data.lead.id]);
+    const conversion = await fetch(`${base}/api/crm/leads/${createdData.data.lead.id}/convert`, {
+      method: 'POST', headers: {
+        Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+        'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-http-lead-convert-0001',
+      },
+      body: JSON.stringify({
+        client: { name: 'HTTP Lead Studio' }, createInitialOpportunity: true,
+        opportunity: { name: 'HTTP digital marketing opportunity', stage: 'discovery' },
+        reason: 'Qualified by the CRM integration test.',
+      }),
+    });
+    expect(conversion.status).toBe(200);
+    const conversionData = await conversion.json();
+    const opportunityId = conversionData.data.opportunity.id;
+
+    const opportunities = await fetch(`${base}/api/crm/opportunities`, { headers: { Cookie: cookie } });
+    expect(opportunities.status).toBe(200);
+    expect((await opportunities.json()).data.opportunities).toHaveLength(1);
+
+    const opportunityUpdate = await fetch(`${base}/api/crm/opportunities/${opportunityId}`, {
+      method: 'PATCH', headers: {
+        Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+        'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-http-opportunity-update-0001', 'If-Match': '"1"',
+      },
+      body: JSON.stringify({ amountMinor: 50000, currency: 'USD', expectedCloseDate: '2027-03-31' }),
+    });
+    expect(opportunityUpdate.status).toBe(200);
+
+    const opportunityLost = await fetch(`${base}/api/crm/opportunities/${opportunityId}/transitions`, {
+      method: 'POST', headers: {
+        Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+        'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-http-opportunity-lost-0001', 'If-Match': '"2"',
+      },
+      body: JSON.stringify({ toStage: 'lost', reason: 'Prospect chose another supplier.' }),
+    });
+    expect(opportunityLost.status).toBe(200);
+    const reopenDenied = await fetch(`${base}/api/crm/opportunities/${opportunityId}/transitions`, {
+      method: 'POST', headers: {
+        Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+        'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-http-opportunity-reopen-0001', 'If-Match': '"3"',
+      },
+      body: JSON.stringify({ toStage: 'discovery', reason: 'Sales cannot reopen closed opportunities.' }),
+    });
+    expect(reopenDenied.status).toBe(403);
   });
 
   it('rejects caller-supplied actor or ownership fields', async () => {
