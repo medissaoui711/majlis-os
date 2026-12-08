@@ -37,7 +37,7 @@ function MainViewOutlet() {
         if (!response.ok) throw new Error('Unable to load reviews.');
         return response.json();
       })
-      .then((data: { reviews?: Review[] }) => { if (active) setReviews(data.reviews || []); })
+      .then((data: { reviews?: Review[] }) => { if (active) setReviews((previous) => { const known = new Set(previous.map((review) => review.id)); return [...previous, ...(data.reviews || []).filter((review) => !known.has(review.id))]; }); })
       .catch(() => { if (active) setIntakeError(t('reviewsLoadError')); });
     return () => { active = false; };
   }, [t]);
