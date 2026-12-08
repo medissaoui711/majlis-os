@@ -5,6 +5,7 @@
   "securityCouncil": "Security Council", "marketingCouncil": "Marketing Council",
   "securitySubtitle": "Review, deliberate, and decide with your security specialists.", "marketingSubtitle": "Coordinate your marketing specialists in one workspace.",
   "newReview": "New review", "councilSize": "COUNCIL SIZE", "specialists": "specialists",
+  "activeCouncilMember": "ACTIVE COUNCIL MEMBER", "seat": "Seat", "of": "of",
   "chiefIsMember": "Chief is included in the council count.", "governance": "GOVERNANCE", "chiefDecision": "Chief-led decisions",
   "governanceDescription": "Specialists assess; the Chief resolves differences on evidence.",
   "reviewGate": "REVIEW GATE", "humanApproval": "Human approval", "gateDescription": "You decide before risky actions proceed.",
