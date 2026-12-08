@@ -73,7 +73,7 @@ async function verifyBackup(backupPath, dataDirectory) {
       throw new Error('The backup SHA-256 manifest is missing or invalid.');
     }
     const manifest = readFileSync(manifestPath, 'utf8');
-    const expectedHash = manifest.match(/^([a-f0-9]{64})\\s/m)?.[1];
+    const expectedHash = manifest.match(/^([a-f0-9]{64})\s/m)?.[1];
     if (!expectedHash || expectedHash !== sha256) throw new Error('The backup does not match its SHA-256 manifest.');
     return sha256;
   } finally {
