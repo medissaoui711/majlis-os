@@ -10,7 +10,7 @@ import { createReviewStore } from './storage/review-store.mjs';
 const app = express();
 const server = createServer(app);
 const sockets = new Set();
-const reviewStore = createReviewStore();
+const reviewStore = await createReviewStore();
 const broadcast = (type, payload = {}) => {
   const message = JSON.stringify({ type, at: new Date().toISOString(), payload });
   for (const socket of sockets) if (socket.readyState === WebSocket.OPEN) socket.send(message);
