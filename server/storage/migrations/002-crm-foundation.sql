@@ -247,20 +247,30 @@ CREATE INDEX ix_leads_workspace_owner_status ON leads(workspace_id, owner_user_i
 CREATE INDEX ix_leads_workspace_company ON leads(workspace_id, normalized_company_name);
 
 CREATE TABLE lead_contacts (
+  id TEXT PRIMARY KEY NOT NULL,
   workspace_id TEXT NOT NULL,
   lead_id TEXT NOT NULL,
   contact_id TEXT NOT NULL,
   relationship_type TEXT NOT NULL CHECK (relationship_type IN ('decision_maker','billing','technical','other')),
   is_primary INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0,1)),
   created_at TEXT NOT NULL,
-  PRIMARY KEY (workspace_id, lead_id, contact_id),
+  ended_at TEXT,
+  ended_by_user_id TEXT,
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+  CHECK ((ended_at IS NULL AND ended_by_user_id IS NULL) OR (ended_at IS NOT NULL AND ended_by_user_id IS NOT NULL AND is_primary = 0)),
+  UNIQUE (workspace_id, id),
   FOREIGN KEY (workspace_id, lead_id) REFERENCES leads(workspace_id, id) ON DELETE RESTRICT,
-  FOREIGN KEY (workspace_id, contact_id) REFERENCES contacts(workspace_id, id) ON DELETE RESTRICT
+  FOREIGN KEY (workspace_id, contact_id) REFERENCES contacts(workspace_id, id) ON DELETE RESTRICT,
+  FOREIGN KEY (workspace_id, ended_by_user_id) REFERENCES workspace_memberships(workspace_id, user_id) ON DELETE RESTRICT
 );
+
+CREATE UNIQUE INDEX ux_lead_contacts_active_pair
+ON lead_contacts(workspace_id, lead_id, contact_id)
+WHERE ended_at IS NULL;
 
 CREATE UNIQUE INDEX ux_lead_contacts_primary
 ON lead_contacts(workspace_id, lead_id)
-WHERE is_primary = 1;
+WHERE ended_at IS NULL AND is_primary = 1;
 
 CREATE TABLE opportunities (
   id TEXT PRIMARY KEY NOT NULL,
