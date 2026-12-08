@@ -1437,7 +1437,7 @@ export function createCrmStore(getDatabase, persist) {
         if (!owner && opportunity.owner_user_id !== actor.actorId) return false;
         if (route.endsWith('/transitions')) {
           if (response?.data?.toStage === 'won' && !owner) return false;
-          if (['won','lost'].includes(opportunity.stage_key) && !owner) return false;
+          if (['won','lost'].includes(response?.data?.fromStage) && !owner) return false;
         }
         return true;
       }
