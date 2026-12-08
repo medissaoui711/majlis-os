@@ -222,7 +222,7 @@ function ContactWorkspace({ csrfToken, locale, role }: { csrfToken: string; loca
     {loading ? <div className="reviews-empty">{ar ? 'جارٍ التحميل…' : 'Loading…'}</div> : <div className="crm-entity-list">
       {contacts.map((contact) => <div className="crm-entity-item" key={contact.id}>
         <span><strong>{contact.firstName} {contact.lastName}</strong><small>{[contact.email,contact.phone,contact.jobTitle].filter(Boolean).join(' · ')}</small></span>
-        <code>{contact.id.slice(0,8)}</code>
+        <code>{contact.id}</code>
       </div>)}
       {!contacts.length && <div className="reviews-empty">{ar ? 'لا توجد جهات اتصال متاحة.' : 'No contacts available.'}</div>}
     </div>}
