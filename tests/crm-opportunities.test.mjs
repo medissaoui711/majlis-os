@@ -83,7 +83,7 @@ describe('CRM opportunity pipeline', () => {
         stageHistoryId: 'opportunity-initial-history',
       },
     });
-    expect(converted.body.data.opportunity.stageKey).toBe('discovery');
+    expect(converted.body.data.opportunity.stage).toBe('discovery');
 
     const updated = store.updateOpportunity({
       actor: owner, opportunityId: 'opportunity-1', expectedVersion: 1,
@@ -152,7 +152,7 @@ describe('CRM opportunity pipeline', () => {
         stageHistoryId: 'sales-opportunity-initial-history',
       },
     });
-    expect(converted.body.data.opportunity.stageKey).toBe('discovery');
+    expect(converted.body.data.opportunity.stage).toBe('discovery');
     expect(() => store.transitionOpportunity({
       actor: sales, opportunityId: 'sales-opportunity-1', expectedVersion: 1, toStage: 'won',
       reason: 'Sales cannot approve its own win.',
