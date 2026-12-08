@@ -20,6 +20,12 @@ function validNullableText(value, max) {
   return value === null || (typeof value === 'string' && value.length <= max);
 }
 
+function validDateOnly(value) {
+  if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value)) return false;
+  const date = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 function validUtcTimestamp(value) {
   if (value === null) return true;
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) return false;
@@ -95,6 +101,72 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
   const router = Router();
   router.use((req, _res, next) => { req.crmStore = crmStore; next(); });
   router.use(createRequireAuth({ crmStore, securityAnchor }));
+
+  router.get('/opportunities', (req, res) => {
+    const stageKey = req.query.stage === undefined ? undefined : String(req.query.stage);
+    const validStages = new Set(['qualification','discovery','proposal','negotiation','won','lost']);
+    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    if ((stageKey !== undefined && !validStages.has(stageKey)) || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+      return res.status(400).json({ error: { code: 'INVALID_FILTER', message: 'Opportunity filters are invalid.' } });
+    }
+    try {
+      const opportunities = crmStore.listOpportunities({
+        actor: req.auth, clientId: req.query.clientId === undefined ? undefined : String(req.query.clientId),
+        stageKey, limit,
+      });
+      return res.set('Cache-Control', 'no-store').json({ data: { opportunities } });
+    } catch (error) { return sendError(res, error); }
+  });
+
+  router.get('/opportunities/:opportunityId', (req, res) => {
+    const opportunity = crmStore.getOpportunity({ actor: req.auth, opportunityId: req.params.opportunityId });
+    if (!opportunity) return res.status(404).json({ error: { code: 'OPPORTUNITY_NOT_FOUND', message: 'Opportunity was not found.' } });
+    return res.set('Cache-Control', 'no-store').json({ data: { opportunity } });
+  });
+
+  router.patch('/opportunities/:opportunityId', requireCsrf, (req, res) => {
+    const body = req.body;
+    const version = expectedVersion(req);
+    if (!version) return res.status(428).json({ error: { code: 'IF_MATCH_REQUIRED', message: 'A valid If-Match entity version is required.' } });
+    if (!hasOnlyKeys(body, new Set(['name','amountMinor','currency','expectedCloseDate'])) || Object.keys(body).length === 0
+      || (body.name !== undefined && !validText(body.name, 1, 200))
+      || (body.amountMinor !== undefined && body.amountMinor !== null && (!Number.isSafeInteger(body.amountMinor) || body.amountMinor < 0))
+      || (body.currency !== undefined && body.currency !== null && (typeof body.currency !== 'string' || !/^[A-Z]{3}$/.test(body.currency)))
+      || (body.expectedCloseDate !== undefined && body.expectedCloseDate !== null && !validDateOnly(body.expectedCloseDate))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The opportunity update payload is invalid.' } });
+    }
+    const changes = {};
+    if (body.name !== undefined) changes.name = body.name.trim();
+    if (body.amountMinor !== undefined) changes.amountMinor = body.amountMinor;
+    if (body.currency !== undefined) changes.currency = body.currency;
+    if (body.expectedCloseDate !== undefined) changes.expectedCloseDate = body.expectedCloseDate;
+    try {
+      const result = crmStore.updateOpportunity({
+        actor: req.auth, opportunityId: req.params.opportunityId, expectedVersion: version,
+        changes, idempotency: idempotencyMeta(req, `/opportunities/${req.params.opportunityId}`), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) { return sendError(res, error); }
+  });
+
+  router.post('/opportunities/:opportunityId/transitions', requireCsrf, (req, res) => {
+    const body = req.body;
+    const version = expectedVersion(req);
+    const stages = new Set(['qualification','discovery','proposal','negotiation','won','lost']);
+    if (!version) return res.status(428).json({ error: { code: 'IF_MATCH_REQUIRED', message: 'A valid If-Match entity version is required.' } });
+    if (!hasOnlyKeys(body, new Set(['toStage','reason'])) || !stages.has(body.toStage) || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'An explicit target stage and transition reason are required.' } });
+    }
+    try {
+      const result = crmStore.transitionOpportunity({
+        actor: req.auth, opportunityId: req.params.opportunityId, expectedVersion: version,
+        toStage: body.toStage, reason: body.reason.trim(),
+        idempotency: idempotencyMeta(req, `/opportunities/${req.params.opportunityId}/transitions`),
+        historyId: randomUUID(), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) { return sendError(res, error); }
+  });
 
   router.get('/activities', (req, res) => {
     const filters = {};
