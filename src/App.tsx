@@ -3,6 +3,7 @@ import { AppShell } from './components/AppShell';
 import { ReviewerGateProvider, useReviewerGate, type RiskyActionType } from './components/ReviewerGate';
 import { useAppContext } from './context/AppContext';
 import { councils } from './data/councils';
+import { LoginPanel, LeadWorkspace } from './components/CrmWorkspace';
 
 type Review = {
   id: string;
@@ -116,6 +117,79 @@ function MainViewOutlet() {
     <div className="footnote"><span>◈</span>{t('finalDecisionNote')}</div>
   </div>;
 }
+type AuthUser = { id: string; email: string; displayName: string; role: string };
+
+function readCsrfCookie() {
+  const cookie = document.cookie.split(';').map((part) => part.trim()).find((part) => part.startsWith('majlis_csrf_local='));
+  return cookie ? decodeURIComponent(cookie.slice('majlis_csrf_local='.length)) : '';
+}
+
+function ProductView() {
+  const { locale } = useAppContext();
+  const [section, setSection] = useState<'overview' | 'crm'>('overview');
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [csrfToken, setCsrfToken] = useState('');
+  const [authChecking, setAuthChecking] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
+      .then(async (response) => {
+        if (!response.ok) return null;
+        return response.json();
+      })
+      .then((data) => {
+        if (!active) return;
+        if (data?.user) {
+          setAuthUser(data.user);
+          setCsrfToken(readCsrfCookie());
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => { if (active) setAuthChecking(false); });
+    return () => { active = false; };
+  }, []);
+
+  async function login(email: string, password: string) {
+    const response = await fetch('/api/auth/login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      const message = data?.error?.message || (locale === 'ar' ? 'تعذر تسجيل الدخول.' : 'Unable to sign in.');
+      throw new Error(message);
+    }
+    setAuthUser(data.user);
+    setCsrfToken(data.csrfToken);
+  }
+
+  async function logout() {
+    const response = await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-CSRF-Token': csrfToken },
+    });
+    if (!response.ok) throw new Error(locale === 'ar' ? 'تعذر إنهاء الجلسة.' : 'Unable to end the session.');
+    setAuthUser(null);
+    setCsrfToken('');
+  }
+
+  return <ReviewerGateProvider><AppShell>
+    <nav className="product-nav" aria-label={locale === 'ar' ? 'التنقل الرئيسي' : 'Primary navigation'}>
+      <button className={section === 'overview' ? 'product-nav-item active' : 'product-nav-item'} onClick={() => setSection('overview')}>{locale === 'ar' ? 'نظرة عامة' : 'Overview'}</button>
+      <button className={section === 'crm' ? 'product-nav-item active' : 'product-nav-item'} onClick={() => setSection('crm')}>CRM</button>
+    </nav>
+    {section === 'overview' ? <MainViewOutlet />
+      : authChecking ? <div className="panel crm-loading">{locale === 'ar' ? 'جارٍ التحقق من الجلسة…' : 'Checking session…'}</div>
+      : authUser
+        ? <LeadWorkspace user={authUser} csrfToken={csrfToken || readCsrfCookie()} locale={locale} onLogout={logout} />
+        : <LoginPanel locale={locale} onLogin={login} />}
+  </AppShell></ReviewerGateProvider>;
+}
+
 export default function App() {
-  return <ReviewerGateProvider><AppShell><MainViewOutlet /></AppShell></ReviewerGateProvider>;
+  return <ProductView />;
 }
