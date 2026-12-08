@@ -1629,6 +1629,14 @@ export function createCrmStore(getDatabase, persist) {
         if (route.includes('/contacts')) return hasClientGrant(database, actor.workspaceId, clientId, actor.actorId, ['contact.link'], now);
         return hasClientGrant(database, actor.workspaceId, clientId, actor.actorId, ['client.update_profile'], now);
       }
+      if (route === '/opportunities') {
+        const opportunityId = response?.data?.opportunity?.id;
+        const opportunity = opportunityId ? queryOne(database, 'SELECT * FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, opportunityId]) : null;
+        if (!opportunity || opportunity.owner_user_id !== actor.actorId && actor.role !== 'agency_owner') return false;
+        if (actor.role === 'agency_owner') return true;
+        const lead = opportunity.lead_id ? queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, opportunity.lead_id]) : null;
+        return Boolean(lead && lead.owner_user_id === actor.actorId);
+      }
       if (route.startsWith('/opportunities/')) {
         const opportunityId = response?.data?.opportunityId || route.split('/')[2];
         const opportunity = queryOne(database, 'SELECT * FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, opportunityId]);
