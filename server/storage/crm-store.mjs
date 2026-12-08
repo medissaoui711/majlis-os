@@ -134,6 +134,13 @@ function hasClientGrant(database, workspaceId, clientId, userId, scopes, at) {
   `, [workspaceId, clientId, userId, ...scopes, at, at]));
 }
 
+function hasCurrentClientContact(database, workspaceId, clientId, contactId) {
+  return Boolean(queryOne(database, `
+    SELECT 1 FROM client_contacts
+    WHERE workspace_id = ? AND client_id = ? AND contact_id = ? AND valid_to IS NULL
+  `, [workspaceId, clientId, contactId]));
+}
+
 function insertAudit(database, event) {
   database.run(`
     INSERT INTO audit_events (
@@ -681,7 +688,8 @@ export function createCrmStore(getDatabase, persist) {
           OR (a.client_id IS NOT NULL AND EXISTS (SELECT 1 FROM client_access_grants g WHERE g.workspace_id = a.workspace_id
             AND g.client_id = a.client_id AND g.subject_user_id = ? AND g.status = 'active'
             AND g.scope_key IN ('client.read','activity.read')
-            AND (g.starts_at IS NULL OR g.starts_at <= ?) AND (g.expires_at IS NULL OR g.expires_at > ?)))
+            AND (g.starts_at IS NULL OR g.starts_at <= ?) AND (g.expires_at IS NULL OR g.expires_at > ?)
+            AND EXISTS (SELECT 1 FROM client_contacts cc WHERE cc.workspace_id = a.workspace_id AND cc.client_id = a.context_client_id AND cc.contact_id = a.contact_id AND cc.valid_to IS NULL)))
           OR (a.contact_id IS NOT NULL AND EXISTS (SELECT 1 FROM client_access_grants g WHERE g.workspace_id = a.workspace_id
             AND g.client_id = a.context_client_id AND g.subject_user_id = ? AND g.status = 'active'
             AND g.scope_key IN ('client.read','activity.read')
@@ -722,7 +730,8 @@ export function createCrmStore(getDatabase, persist) {
         } else if (row.client_id) {
           visible = hasClientGrant(database, actor.workspaceId, row.client_id, actor.actorId, ['client.read','activity.read'], now);
         } else if (row.contact_id) {
-          visible = hasClientGrant(database, actor.workspaceId, row.context_client_id, actor.actorId, ['client.read','activity.read'], now);
+          visible = hasCurrentClientContact(database, actor.workspaceId, row.context_client_id, row.contact_id)
+            && hasClientGrant(database, actor.workspaceId, row.context_client_id, actor.actorId, ['client.read','activity.read'], now);
         }
         if (!visible) return null;
       }
@@ -794,7 +803,7 @@ export function createCrmStore(getDatabase, persist) {
             (activity.lead_id && queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId)
             || (activity.opportunity_id && queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId)
             || (activity.client_id && hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['activity.update_own'], idempotency.now))
-            || (activity.contact_id && hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], idempotency.now))
+            || (activity.contact_id && hasCurrentClientContact(database, actor.workspaceId, activity.context_client_id, activity.contact_id) && hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], idempotency.now))
           ));
         if (!canUpdate) throw crmError(403, 'ACTIVITY_UPDATE_FORBIDDEN', 'The actor cannot update this Activity.');
         if (activity.completed_at) throw crmError(409, 'ACTIVITY_ALREADY_COMPLETED', 'A completed Activity cannot be edited.');
@@ -826,7 +835,7 @@ export function createCrmStore(getDatabase, persist) {
             (activity.lead_id && queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId)
             || (activity.opportunity_id && queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId)
             || (activity.client_id && hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['activity.update_own'], idempotency.now))
-            || (activity.contact_id && hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], idempotency.now))
+            || (activity.contact_id && hasCurrentClientContact(database, actor.workspaceId, activity.context_client_id, activity.contact_id) && hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], idempotency.now))
           ));
         if (!canComplete) throw crmError(403, 'ACTIVITY_COMPLETE_FORBIDDEN', 'The actor cannot complete this Activity.');
         database.run('UPDATE activities SET completed_at = ?,completed_by_user_id = ?,updated_at = ?,version = version + 1 WHERE workspace_id = ? AND id = ?', [
