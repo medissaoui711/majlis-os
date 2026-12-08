@@ -87,6 +87,28 @@ describe('owner-managed workspace member provisioning', () => {
     })).toThrow(/member details are invalid/);
   });
 
+  it('supports the schema-defined Client Contributor role and rejects non-schema roles', () => {
+    const result = store.createWorkspaceMember({
+      actor: owner,
+      payload: {
+        email: 'client.contributor@example.test', displayName: 'Client Contributor',
+        role: 'client_contributor', passwordHash: 'scrypt$hash',
+      },
+      ids: { userId: 'client-contributor-user', auditId: 'client-contributor-audit' },
+      now: '2026-01-02T00:00:00.000Z',
+    });
+    expect(result.body.data.member.role).toBe('client_contributor');
+    expect(() => store.createWorkspaceMember({
+      actor: owner,
+      payload: {
+        email: 'chief@example.test', displayName: 'Chief of Staff',
+        role: 'chief_of_staff', passwordHash: 'scrypt$hash',
+      },
+      ids: { userId: 'chief-user', auditId: 'chief-audit' },
+      now: '2026-01-02T00:00:00.000Z',
+    })).toThrow(/member details are invalid/);
+  });
+
   it('rejects duplicate normalized email addresses without partial writes', () => {
     store.createWorkspaceMember({
       actor: owner,
