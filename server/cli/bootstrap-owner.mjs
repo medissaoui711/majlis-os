@@ -43,8 +43,16 @@ async function main() {
     if (!stdin.isTTY) throw new Error('Owner bootstrap requires an interactive local TTY.');
     store = await createReviewStore();
     const workspaceId = store.crm.workspaceId();
+    const bootstrapState = store.crm.getOwnerRecoveryState();
+    if (!bootstrapState || bootstrapState.completed_at || bootstrapState.security_generation_mirror !== 0
+      || bootstrapState.pending_recovery_operation_id) {
+      throw new Error('First-owner bootstrap is allowed only on an uninitialized workspace.');
+    }
     const anchor = createSecurityAnchor({ dataDirectory: path.dirname(store.databasePath) });
     const anchorState = anchor.initialize(workspaceId);
+    if (anchorState.generation !== 0 || anchorState.operationId !== 'initial') {
+      throw new Error('Existing security anchor is not in the initial generation; bootstrap is blocked.');
+    }
 
     const email = (await prompts.question('Owner email: ')).trim();
     const displayName = (await prompts.question('Owner display name: ')).trim();
