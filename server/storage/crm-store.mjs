@@ -711,13 +711,13 @@ export function createCrmStore(getDatabase, persist) {
         database.run(`
           UPDATE owner_bootstrap_state
           SET recovery_secret_hash = ?,recovery_secret_generation = ?,
-              recovery_secret_used_at = ?,recovery_secret_expires_at = ?,
+              recovery_secret_used_at = NULL,recovery_secret_expires_at = ?,
               security_generation_mirror = ?,last_recovery_operation_id = ?,
               pending_recovery_operation_id = NULL,pending_recovery_generation = NULL,
               pending_password_hash = NULL,pending_recovery_secret_hash = NULL,
               pending_recovery_secret_expires_at = NULL
           WHERE id = 1
-        `, [state.pending_recovery_secret_hash, generation, now, state.pending_recovery_secret_expires_at, generation, operationId]);
+        `, [state.pending_recovery_secret_hash, generation, state.pending_recovery_secret_expires_at, generation, operationId]);
         database.run(`
           INSERT INTO audit_events (id,workspace_id,actor_user_id,actor_type,action,entity_type,entity_id,before_json,after_json,reason,correlation_id,occurred_at)
           VALUES (?,?,?,'local_admin','owner.recovery.completed','owner_bootstrap',?,?,?,?,?,?)
