@@ -42,6 +42,12 @@ function readHidden(prompt) {
   });
 }
 
+async function ask(prompt) {
+  const interfaceInstance = createInterface({ input: stdin, output: stdout });
+  try { return await interfaceInstance.question(prompt); }
+  finally { interfaceInstance.close(); }
+}
+
 async function verifyBackup(backupPath, dataDirectory) {
   const resolved = path.resolve(backupPath);
   if (!existsSync(resolved) || !lstatSync(resolved).isFile() || lstatSync(resolved).isSymbolicLink()) {
@@ -70,7 +76,6 @@ async function verifyBackup(backupPath, dataDirectory) {
 async function main() {
   if (!stdin.isTTY) throw new Error('Owner recovery requires an interactive local TTY.');
   let store;
-  const prompts = createInterface({ input: stdin, output: stdout });
   try {
     store = await createReviewStore();
     const dataDirectory = path.dirname(store.databasePath);
@@ -80,7 +85,7 @@ async function main() {
       throw new Error('A completed bootstrap and active Agency Owner are required.');
     }
 
-    const backupInput = (await prompts.question('Path to verified offline SQLite backup on a separate volume: ')).trim();
+    const backupInput = (await ask('Path to verified offline SQLite backup on a separate volume: ')).trim();
     const backupHash = await verifyBackup(backupInput, dataDirectory);
     let anchorState = anchor.read();
     if (anchorState.workspaceId !== state.workspace_id) throw new Error('Security anchor workspace mismatch.');
@@ -114,7 +119,7 @@ async function main() {
       const newRecoverySecretExpiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000).toISOString();
       stdout.write('\nA new recovery secret has been generated. Store it offline before continuing.\n');
       stdout.write(`New recovery secret: ${newRecoverySecret}\n`);
-      const saved = (await prompts.question('Type SAVED after storing the new recovery secret offline: ')).trim();
+      const saved = (await ask('Type SAVED after storing the new recovery secret offline: ')).trim();
       if (saved !== 'SAVED') throw new Error('Recovery stopped before changing security state.');
 
       operationId = randomUUID();
@@ -143,7 +148,6 @@ async function main() {
     stdout.write(`Workspace: ${result.workspaceId}\nOwner user ID: ${result.ownerUserId}\nSecurity generation: ${result.generation}\n`);
     stdout.write('Use the new password and retain the newly displayed recovery secret offline.\n');
   } finally {
-    prompts.close();
     if (store) store.close();
   }
 }
