@@ -454,6 +454,11 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   const [assigneeUserId, setAssigneeUserId] = useState('');
   const [assignmentReason, setAssignmentReason] = useState('');
   const [duplicateResult, setDuplicateResult] = useState<unknown>(null);
+  const [permissionUserId, setPermissionUserId] = useState('');
+  const [permissionKey, setPermissionKey] = useState('lead.convert');
+  const [permissionReason, setPermissionReason] = useState('');
+  const [permissionExpiresAt, setPermissionExpiresAt] = useState('');
+  const [workspaceGrants, setWorkspaceGrants] = useState<{ id: string; permission: string; status: string; expiresAt: string | null; reason: string }[]>([]);
   const [section, setSection] = useState<'leads' | 'clients' | 'contacts' | 'opportunities'>('leads');
   const [companyName, setCompanyName] = useState('');
   const [source, setSource] = useState('referral');
@@ -608,6 +613,54 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to reassign lead.'); }
   }
 
+  async function loadWorkspaceGrants() {
+    if (!permissionUserId.trim()) return;
+    setError('');
+    try {
+      const response = await fetch(`/api/crm/workspace/members/${permissionUserId}/permission-grants`, { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load workspace grants.'));
+      setWorkspaceGrants(data.data?.grants || []);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load workspace grants.'); }
+  }
+
+  async function createWorkspaceGrant(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!permissionUserId.trim()) return;
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/workspace/members/${permissionUserId}/permission-grants`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          permissions: [permissionKey], reason: permissionReason,
+          expiresAt: permissionExpiresAt ? new Date(permissionExpiresAt).toISOString() : null,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to grant workspace permission.'));
+      setPermissionReason(''); setPermissionExpiresAt('');
+      setNotice(ar ? 'تم منح صلاحية مساحة العمل.' : 'Workspace permission granted.');
+      await loadWorkspaceGrants();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to grant workspace permission.'); }
+  }
+
+  async function revokeWorkspaceGrant(grant: { id: string; permission: string; status: string }) {
+    if (!permissionUserId.trim()) return;
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/workspace/members/${permissionUserId}/permission-grants/${grant.id}`, {
+        method: 'DELETE', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ reason: 'Revoked by Agency Owner from the CRM workspace.' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to revoke workspace permission.'));
+      setWorkspaceGrants((current) => current.map((item) => item.id === grant.id ? { ...item, status: 'revoked' } : item));
+      setNotice(ar ? 'تم إلغاء صلاحية مساحة العمل.' : 'Workspace permission revoked.');
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to revoke workspace permission.'); }
+  }
+
   async function checkSelectedLeadDuplicates() {
     if (!selectedLead) return;
     setError(''); setDuplicateResult(null);
@@ -663,6 +716,22 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
         </article>)}</div>
         : <div className="reviews-empty">{ar ? 'لا توجد سجلات بعد.' : 'No leads yet.'}</div>}
     </section>
+    {user.role === 'agency_owner' && <section className="panel crm-entity-panel">
+      <div className="panel-heading"><div><h2>{ar ? 'صلاحيات فريق الوكالة' : 'Agency team permissions'}</h2><p>{ar ? 'منح صلاحيات تحويل العملاء أو الاطلاع على جميع العملاء المحتملين.' : 'Grant lead conversion or all-leads visibility permissions.'}</p></div></div>
+      <form className="intake-form crm-compact-form" onSubmit={createWorkspaceGrant}>
+        <label>{ar ? 'معرّف عضو الفريق' : 'Team member user ID'}<input required value={permissionUserId} onChange={(event) => setPermissionUserId(event.target.value)} /></label>
+        <label>{ar ? 'الصلاحية' : 'Permission'}<select value={permissionKey} onChange={(event) => setPermissionKey(event.target.value)}>
+          <option value="lead.convert">lead.convert</option><option value="lead.read.all">lead.read.all</option>
+        </select></label>
+        <label>{ar ? 'انتهاء الصلاحية (اختياري)' : 'Expiry (optional)'}<input type="datetime-local" value={permissionExpiresAt} onChange={(event) => setPermissionExpiresAt(event.target.value)} /></label>
+        <label>{ar ? 'سبب المنح' : 'Grant reason'}<input required maxLength={1000} value={permissionReason} onChange={(event) => setPermissionReason(event.target.value)} /></label>
+        <div className="intake-footer"><button className="button outline" type="button" onClick={() => void loadWorkspaceGrants()}>{ar ? 'تحميل الصلاحيات' : 'Load grants'}</button><button className="button primary" type="submit">{ar ? 'منح الصلاحية' : 'Grant permission'}</button></div>
+      </form>
+      {workspaceGrants.map((grant) => <div className="crm-contact-row" key={grant.id}>
+        <span><strong>{grant.permission}</strong><small>{grant.status}{grant.expiresAt ? ` · ${new Date(grant.expiresAt).toLocaleString()}` : ''}</small></span>
+        {grant.status === 'active' && <button className="button outline" type="button" onClick={() => void revokeWorkspaceGrant(grant)}>{ar ? 'إلغاء' : 'Revoke'}</button>}
+      </div>)}
+    </section>}
     {selectedLead && <section className="panel crm-entity-panel">
       <div className="panel-heading"><div><h2>{selectedLead.companyName}</h2><p>{selectedLead.status} · {selectedLead.ownerUserId}</p></div><button className="button outline" type="button" onClick={() => setSelectedLead(null)}>{ar ? 'إغلاق' : 'Close'}</button></div>
       <p>{selectedLead.needSummary || (ar ? 'لا يوجد ملخص للاحتياج.' : 'No need summary provided.')}</p>
