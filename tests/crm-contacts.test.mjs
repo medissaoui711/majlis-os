@@ -65,7 +65,7 @@ describe('CRM client and contact repository', () => {
     expect(created.status).toBe(201);
     const linked = store.linkClientContact({
       actor: owner, clientId, contactId: 'contact-1', relationshipTitle: 'Decision maker',
-      isPrimary: true, isBillingContact: true, validFrom: '2026-01-02T00:00:00.000Z',
+      isPrimary: true, isBillingContact: true, validFrom: '2026-01-01T00:00:00.000Z',
       idempotency: meta(ownerId,'agency_owner','client-contact-link-0001',`/clients/${clientId}/contacts`,'b'.repeat(64)),
       relationshipId: 'client-contact-1', auditId: 'client-contact-audit-1',
     });
@@ -118,10 +118,12 @@ describe('CRM client and contact repository', () => {
       idempotency: meta(ownerId,'agency_owner','client-create-duplicate','/clients'),
       clientId: 'duplicate-client', auditId: 'duplicate-client-audit',
     })).toThrow(/normalized name already exists/);
+    run(`INSERT INTO contacts (id,workspace_id,first_name,email,normalized_email,created_by_user_id,created_at,updated_at)
+      VALUES ('existing-email-contact',?,'Existing','owner@example.test','owner@example.test',?,'2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`, [workspaceId,ownerId]);
     expect(() => store.createContact({
       actor: owner, payload: { firstName: 'Duplicate', email: 'OWNER@example.test' },
       idempotency: meta(ownerId,'agency_owner','contact-create-duplicate','/contacts','f'.repeat(64)),
       contactId: 'duplicate-contact', auditId: 'duplicate-contact-audit',
-    })).not.toThrow();
+    })).toThrow(/already exists/);
   });
 });
