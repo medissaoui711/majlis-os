@@ -230,7 +230,7 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
         <form className="intake-form crm-compact-form" onSubmit={createGrant}>
           <label>{ar ? 'معرّف المستخدم' : 'User ID'}<input required value={grantUserId} onChange={(event) => setGrantUserId(event.target.value)} /></label>
           <label>{ar ? 'نطاق الصلاحية' : 'Permission scope'}<select value={grantScope} onChange={(event) => setGrantScope(event.target.value)}>
-            {['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition'].map((scope) => <option key={scope} value={scope}>{scope}</option>)}
+            {['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read'].map((scope) => <option key={scope} value={scope}>{scope}</option>)}
           </select></label>
           <label>{ar ? 'انتهاء الصلاحية (اختياري)' : 'Expiry (optional)'}<input type="datetime-local" value={grantExpiresAt} onChange={(event) => setGrantExpiresAt(event.target.value)} /></label>
           <label>{ar ? 'سبب المنح' : 'Grant reason'}<input required maxLength={1000} value={grantReason} onChange={(event) => setGrantReason(event.target.value)} /></label>
