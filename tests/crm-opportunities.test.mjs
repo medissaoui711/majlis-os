@@ -55,13 +55,33 @@ describe('CRM opportunity pipeline', () => {
       idempotency: meta(ownerId,'agency_owner','opportunity-lead-create-001','/leads'),
       ids: { leadId: 'opportunity-lead-1', contactId: 'opportunity-contact-1', leadContactId: 'opportunity-link-1', auditId: 'opportunity-lead-audit' },
     });
+    const qualifying = store.transitionLead({
+      actor: owner, leadId: lead.body.data.lead.id, expectedVersion: 1, toStatus: 'qualifying',
+      reason: 'Qualification started.',
+      idempotency: meta(ownerId,'agency_owner','opportunity-lead-qualifying','/leads/opportunity-lead-1/transitions','b'.repeat(64)),
+      auditId: 'opportunity-lead-qualifying-audit',
+    });
+    store.transitionLead({
+      actor: owner, leadId: lead.body.data.lead.id, expectedVersion: qualifying.body.data.lead.version,
+      toStatus: 'qualified', qualificationOutcome: 'Fit, need and budget confirmed.',
+      reason: 'Qualification completed.',
+      idempotency: meta(ownerId,'agency_owner','opportunity-lead-qualified','/leads/opportunity-lead-1/transitions','c'.repeat(64)),
+      auditId: 'opportunity-lead-qualified-audit',
+    });
     const converted = store.convertLead({
       actor: owner, leadId: lead.body.data.lead.id,
-      client: { name: 'Opportunity Client' }, createInitialOpportunity: true,
-      opportunityName: 'Digital marketing engagement',
-      reason: 'Qualified opportunity created from lead conversion.',
-      idempotency: meta(ownerId,'agency_owner','opportunity-convert-001','/leads/opportunity-lead-1/convert','b'.repeat(64)),
-      ids: { clientId: 'opportunity-client-1', opportunityId: 'opportunity-1', auditId: 'opportunity-convert-audit', stageHistoryId: 'opportunity-initial-history' },
+      payload: {
+        client: { name: 'Opportunity Client' }, websiteHost: null, createInitialOpportunity: true,
+        opportunity: { name: 'Digital marketing engagement', amountMinor: null, currency: null, expectedCloseDate: null },
+        reason: 'Qualified opportunity created from lead conversion.',
+      },
+      idempotency: meta(ownerId,'agency_owner','opportunity-convert-001','/leads/opportunity-lead-1/convert','d'.repeat(64)),
+      ids: {
+        clientId: 'opportunity-client-1', opportunityId: 'opportunity-1',
+        auditLeadAuditId: 'opportunity-lead-convert-audit', auditClientAuditId: 'opportunity-client-convert-audit',
+        auditOpportunityAuditId: 'opportunity-convert-audit', outboxId: 'opportunity-convert-outbox',
+        stageHistoryId: 'opportunity-initial-history',
+      },
     });
     expect(converted.body.data.opportunity.stageKey).toBe('discovery');
 
@@ -104,13 +124,33 @@ describe('CRM opportunity pipeline', () => {
       idempotency: meta(salesId,'sales','sales-opportunity-lead-001','/leads'),
       ids: { leadId: 'sales-opportunity-lead-1', contactId: 'sales-opportunity-contact-1', leadContactId: 'sales-opportunity-link-1', auditId: 'sales-opportunity-lead-audit' },
     });
+    const qualifying = store.transitionLead({
+      actor: sales, leadId: lead.body.data.lead.id, expectedVersion: 1, toStatus: 'qualifying',
+      reason: 'Qualification started.',
+      idempotency: meta(salesId,'sales','sales-opportunity-lead-qualifying','/leads/sales-opportunity-lead-1/transitions','4'.repeat(64)),
+      auditId: 'sales-opportunity-lead-qualifying-audit',
+    });
+    store.transitionLead({
+      actor: sales, leadId: lead.body.data.lead.id, expectedVersion: qualifying.body.data.lead.version,
+      toStatus: 'qualified', qualificationOutcome: 'Need and budget verified.',
+      reason: 'Qualification completed.',
+      idempotency: meta(salesId,'sales','sales-opportunity-lead-qualified','/leads/sales-opportunity-lead-1/transitions','5'.repeat(64)),
+      auditId: 'sales-opportunity-lead-qualified-audit',
+    });
     const converted = store.convertLead({
       actor: sales, leadId: lead.body.data.lead.id,
-      client: { name: 'Sales Opportunity' }, createInitialOpportunity: true,
-      opportunityName: 'Sales pipeline opportunity',
-      reason: 'Sales conversion permission granted.',
-      idempotency: meta(salesId,'sales','sales-opportunity-convert-001','/leads/sales-opportunity-lead-1/convert','f'.repeat(64)),
-      ids: { clientId: 'sales-opportunity-client-1', opportunityId: 'sales-opportunity-1', auditId: 'sales-opportunity-convert-audit', stageHistoryId: 'sales-opportunity-initial-history' },
+      payload: {
+        client: { name: 'Sales Opportunity' }, websiteHost: null, createInitialOpportunity: true,
+        opportunity: { name: 'Sales pipeline opportunity', amountMinor: null, currency: null, expectedCloseDate: null },
+        reason: 'Sales conversion permission granted.',
+      },
+      idempotency: meta(salesId,'sales','sales-opportunity-convert-001','/leads/sales-opportunity-lead-1/convert','6'.repeat(64)),
+      ids: {
+        clientId: 'sales-opportunity-client-1', opportunityId: 'sales-opportunity-1',
+        auditLeadAuditId: 'sales-opportunity-lead-convert-audit', auditClientAuditId: 'sales-opportunity-client-convert-audit',
+        auditOpportunityAuditId: 'sales-opportunity-convert-audit', outboxId: 'sales-opportunity-convert-outbox',
+        stageHistoryId: 'sales-opportunity-initial-history',
+      },
     });
     expect(converted.body.data.opportunity.stageKey).toBe('discovery');
     expect(() => store.transitionOpportunity({
