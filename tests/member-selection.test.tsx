@@ -8,10 +8,11 @@ function renderApp() {
   return render(<AppProvider><App /></AppProvider>);
 }
 
-describe('council member selection', () => {
+describe('agency team member selection', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.stubGlobal('WebSocket', class { close() {} });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ reviews: [] }) }) as Response));
   });
 
   afterEach(() => {
@@ -19,11 +20,11 @@ describe('council member selection', () => {
     vi.unstubAllGlobals();
   });
 
-  it('selects a member with the keyboard and reports the seat number', async () => {
+  it('selects a team member with the keyboard and reports the seat number', async () => {
     const user = userEvent.setup();
     renderApp();
 
-    const member = screen.getByRole('button', { name: 'Vibe Coding Security, Seat 2 of 12' });
+    const member = screen.getByRole('button', { name: 'Researcher, Seat 2 of 8' });
     expect(member.getAttribute('aria-pressed')).toBe('false');
     expect(member.tabIndex).toBe(0);
 
@@ -31,25 +32,15 @@ describe('council member selection', () => {
     await user.keyboard('{Enter}');
 
     expect(member.getAttribute('aria-pressed')).toBe('true');
-    expect(within(document.querySelector('.selected-member-card')!).getByText('Vibe Coding Security')).toBeTruthy();
-    expect(screen.getByText('Seat 2 of 12')).toBeTruthy();
-    expect(within(screen.getByRole('navigation', { name: 'COUNCIL MEMBERS' })).getAllByRole('button')).toHaveLength(12);
-  });
-
-  it('resets selection to the chief when switching councils', async () => {
-    const user = userEvent.setup();
-    renderApp();
-
-    await user.click(screen.getByRole('button', { name: /Marketing 8/ }));
-    await user.click(screen.getByRole('button', { name: 'Researcher, Seat 2 of 8' }));
     expect(within(document.querySelector('.selected-member-card')!).getByText('Researcher')).toBeTruthy();
     expect(screen.getByText('Seat 2 of 8')).toBeTruthy();
+    expect(within(screen.getByRole('navigation', { name: 'AGENCY TEAM' })).getAllByRole('button')).toHaveLength(8);
+    expect(screen.queryByText('Security Council')).toBeNull();
+  });
 
-    await user.click(screen.getByRole('button', { name: /Security 12/ }));
-
-    const chief = screen.getByRole('button', { name: 'Chief Security Architect, Seat 1 of 12' });
-    expect(chief.getAttribute('aria-pressed')).toBe('true');
-    expect(within(document.querySelector('.selected-member-card')!).getByText('Chief Security Architect')).toBeTruthy();
-    expect(screen.getByText('Seat 1 of 12')).toBeTruthy();
+  it('starts with the Chief of Staff selected and has no council switcher', () => {
+    renderApp();
+    expect(screen.getByRole('button', { name: 'Chief of Staff, Seat 1 of 8' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.queryByRole('button', { name: /Security/ })).toBeNull();
   });
 });

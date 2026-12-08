@@ -27,10 +27,9 @@ webSockets.on('connection', (socket) => {
 });
 
 app.use(express.json({ limit: '32kb' }));
-app.get('/api/health', (_req, res) => res.json({ ok: true, app: 'majlis-os', councils: { marketing: 8, security: 12 }, storage: reviewStore.kind }));
+app.get('/api/health', (_req, res) => res.json({ ok: true, app: 'majlis-os', team: { marketing: 8 }, storage: reviewStore.kind }));
 app.get('/api/councils', (_req, res) => res.json({
   marketing: ['Chief of Staff', 'Researcher', 'Strategist', 'Copywriter', 'Designer', 'Media Buyer', 'Sales', 'Support'],
-  security: ['Chief Security Architect', 'Vibe Coding Security', 'Application Security', 'Ethical Penetration Tester', 'Red Team', 'Blue Team', 'API Security', 'Cloud & Infra', 'DevSecOps & Supply Chain', 'AI & LLM Security', 'OWASP Auditor', 'Risk & Remediation'],
 }));
 app.get('/api/reviews', (_req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -43,24 +42,21 @@ app.post('/api/review', (req, res) => {
   if (typeof title !== 'string' || title.trim().length < 3 || title.trim().length > 120) errors.title = 'Title must contain 3 to 120 characters.';
   if (typeof description !== 'string' || description.trim().length < 10 || description.trim().length > 2000) errors.description = 'Description must contain 10 to 2000 characters.';
   if (typeof scope !== 'string' || scope.trim().length < 10 || scope.trim().length > 2000) errors.scope = 'Scope must contain 10 to 2000 characters.';
-  if (!['marketing', 'security'].includes(council)) errors.council = 'Council must be marketing or security.';
+  if (council !== 'marketing') errors.council = 'Only marketing-agency intake is supported.';
   if (typeof idempotencyKey !== 'string' || idempotencyKey.trim().length < 8 || idempotencyKey.length > 128) errors.idempotencyKey = 'A valid idempotency key is required.';
   if (stack !== undefined && (!Array.isArray(stack) || stack.length > 20 || stack.some((item) => typeof item !== 'string' || item.trim().length === 0 || item.trim().length > 40))) errors.stack = 'Technologies must be a list of up to 20 non-empty values (40 characters maximum each).';
-  if (Object.keys(errors).length) return res.status(400).json({ error: 'Invalid review intake.', fields: errors });
+  if (Object.keys(errors).length) return res.status(400).json({ error: 'Invalid agency intake.', fields: errors });
 
   const key = idempotencyKey.trim();
   const technologies = [...new Set((stack || []).map((item) => item.trim()).filter(Boolean))];
-  const experts = council === 'security'
-    ? ['Chief Security Architect', 'Vibe Coding Security', 'Application Security', 'API Security', 'OWASP Auditor', 'Risk & Remediation']
-    : ['Chief of Staff', 'Researcher', 'Strategist', 'Copywriter', 'Designer', 'Media Buyer', 'Sales', 'Support'];
-  if (council === 'security' && technologies.some((item) => /^(ai|llm)$/i.test(item)) && !experts.includes('AI & LLM Security')) experts.push('AI & LLM Security');
+  const experts = ['Chief of Staff', 'Researcher', 'Strategist', 'Copywriter', 'Designer', 'Media Buyer', 'Sales', 'Support'];
 
   const review = {
     id: randomUUID(),
     title: title.trim(),
     description: description.trim(),
     scope: scope.trim(),
-    council,
+    council: 'marketing',
     stack: technologies,
     status: 'intake',
     experts,

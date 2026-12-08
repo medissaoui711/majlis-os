@@ -51,13 +51,14 @@ try {
   assert.deepEqual(await started.health.json(), {
     ok: true,
     app: 'majlis-os',
-    councils: { marketing: 8, security: 12 },
+    team: { marketing: 8 },
     storage: 'sqlite-local',
   });
 
   const councils = await (await fetch(`${base}/api/councils`)).json();
   assert.equal(councils.marketing.length, 8);
   assert.equal(councils.marketing[0], 'Chief of Staff');
+  assert.deepEqual(Object.keys(councils), ['marketing'], 'the public API exposes only the marketing team');
   assert.equal(councils.security.length, 12);
   assert.equal(councils.security[0], 'Chief Security Architect');
 

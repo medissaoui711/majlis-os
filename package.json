@@ -1,7 +1,7 @@
 {
   "name": "majlis-os",
   "version": "0.1.0",
-  "description": "Council OS - Marketing Council (8) + Security Council (12) - Bilingual EN/AR Desktop OS",
+  "description": "AI-powered digital marketing agency operating system - bilingual EN/AR",
   "type": "module",
   "scripts": {
     "dev": "node server/index.mjs",

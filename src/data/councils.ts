@@ -6,11 +6,7 @@ export type CouncilDefinition = {
   members: readonly string[];
 };
 
-/**
- * Canonical client-side council directory.
- * Keep names and counts aligned with GET /api/councils and
- * docs/COUNCIL-GOVERNANCE.md.
- */
+/** Canonical marketing-agency team directory. */
 export const councils: Record<Council, CouncilDefinition> = {
   marketing: {
     council: 'marketing',
@@ -24,24 +20,6 @@ export const councils: Record<Council, CouncilDefinition> = {
       'Media Buyer',
       'Sales',
       'Support',
-    ],
-  },
-  security: {
-    council: 'security',
-    chief: 'Chief Security Architect',
-    members: [
-      'Chief Security Architect',
-      'Vibe Coding Security',
-      'Application Security',
-      'Ethical Penetration Tester',
-      'Red Team',
-      'Blue Team',
-      'API Security',
-      'Cloud & Infra',
-      'DevSecOps & Supply Chain',
-      'AI & LLM Security',
-      'OWASP Auditor',
-      'Risk & Remediation',
     ],
   },
 };
