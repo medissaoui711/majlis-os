@@ -211,6 +211,7 @@ erDiagram
   LEADS ||--o{ ACTIVITIES : tracks
   CLIENTS ||--o{ ACTIVITIES : tracks
   CONTACTS ||--o{ ACTIVITIES : tracks
+  CLIENTS ||--o{ ACTIVITIES : scopes_contact_activity
   USERS ||--o{ AUDIT_EVENTS : acts
   AGENCY_WORKSPACES ||--o{ AUDIT_EVENTS : scopes
   AGENCY_WORKSPACES ||--o{ IDEMPOTENCY_RECORDS : scopes
@@ -237,7 +238,7 @@ erDiagram
 | `lead_contacts` | `workspace_id`, `lead_id`, `contact_id`, `relationship_type`, `is_primary` | Composite FKs; a contact can be linked to a lead and later a client. |
 | `opportunities` | `id`, `workspace_id`, `lead_id`, `client_id`, `name`, `stage_key`, `amount_minor`, `currency`, `expected_close_date`, `owner_user_id`, `closed_reason`, timestamps | Exactly one of lead_id/client_id may be set according to lifecycle; stage and amount validated. |
 | `opportunity_stage_history` | `id`, `workspace_id`, `opportunity_id`, `from_stage`, `to_stage`, `actor_user_id`, `reason`, `occurred_at` | Append-only; no UPDATE/DELETE in application repositories. |
-| `activities` | `id`, `workspace_id`, `lead_id`, `client_id`, `contact_id`, `opportunity_id`, `type`, `summary`, `due_at`, `completed_at`, `completed_by_user_id`, `created_by` | **Exactly one** of `lead_id`, `client_id`, `contact_id`, `opportunity_id` is non-NULL, enforced by a four-column SQL CHECK; every parent uses a composite workspace FK; contact activity additionally requires an active client_contacts relationship in the same workspace; parent is immutable after creation in v1. |
+| `activities` | `id`, `workspace_id`, `lead_id`, `client_id`, `contact_id`, `context_client_id`, `opportunity_id`, `type`, `summary`, `due_at`, `completed_at`, `completed_by_user_id`, `created_by` | Exactly one primary parent among lead_id/client_id/contact_id/opportunity_id; context_client_id is required only for a Contact parent and identifies the client relationship used for authorization; composite workspace FKs plus a trigger enforce the current client/contact link; parent/context are immutable in v1. |
 | `audit_events` | `id`, `workspace_id`, `actor_user_id`, `actor_type`, `action`, `entity_type`, `entity_id`, `before_json`, `after_json`, `reason`, `correlation_id`, `occurred_at` | Append-only; redact credentials and unnecessary personal data; indexed by entity/time and actor/time. |
 | `idempotency_records` | `workspace_id`, `actor_user_id`, `http_method`, `normalized_route`, `key`, `request_hash`, `operation_state`, `response_status`, `response_json`, `created_at`, `expires_at` | Unique workspace/actor/method/normalized-route/key; stores canonical request hash and replayable response; transactionally reserved/finalized with the domain mutation. |
 | `outbox_events` | `id`, `workspace_id`, `event_type`, `aggregate_type`, `aggregate_id`, `payload_json`, `created_at`, `published_at` | Persisted in same transaction as domain change; delivery/retry is later implementation detail. |
@@ -253,7 +254,7 @@ The following definitions are normative for the first CRM migration. All timesta
 - Ended relationship: set valid_to to the transaction timestamp and populate ended_at/ended_by_user_id; do not delete the row. valid_to must be strictly greater than valid_from. Ending also sets is_primary=0 and is_billing_contact=0 in the same transaction.
 - NULL valid_to means positive infinity for overlap detection. NULL normalized_email/phone means no uniqueness claim and is excluded from the corresponding partial unique index. Empty normalized strings are invalid.
 
-Required index definitions (column order and predicates are normative):
+Required index definitions (column order and predicates are normative). The following CREATE INDEX statements are executable SQL; subsequent CHECK expressions are clauses to embed in their respective CREATE TABLE definitions, not standalone statements:
 
 ~~~sql
 CREATE UNIQUE INDEX ux_contacts_workspace_email
@@ -581,18 +582,18 @@ Activities may be attached to exactly one parent: Lead, Client, Contact, or Oppo
 **Create — POST /activities**
 
 Closed body:
-- parent: required discriminated object: {type:"lead"|"client"|"contact"|"opportunity", id: UUID}.
+- parent: required discriminated object. For lead/client/opportunity: {type, id: UUID}. For contact: {type:"contact", id: contact UUID, clientId: client UUID}; clientId is a relationship context, not a second parent. The server stores it as context_client_id.
 - type: required enum note | call | meeting | email_record | follow_up.
 - summary: required string 1–4,000 characters.
 - dueAt: optional nullable UTC timestamp.
 - reason: optional nullable string max 1,000 for sensitive/manual correction context.
 - Unknown fields and caller-supplied workspace, actor, creator, completion, audit, or parent-FK columns are rejected.
 
-The server derives workspace, creator, and exactly one FK column. Parent must exist in the same workspace and be authorized for activity.create. For a Contact parent, the contact must have at least one current client_contacts relationship and the actor must have activity scope for that client; otherwise return 404. Create, audit event, and idempotency record commit atomically. Response returns {id, parent, type, summary, dueAt, completedAt:null, createdBy, createdAt, version}.
+The server derives workspace, creator, and exactly one FK column. Parent must exist in the same workspace and be authorized for activity.create. For a Contact parent, clientId is mandatory; the referenced contact/client pair must have a current client_contacts relationship, and the actor must have activity scope for that exact client; otherwise return 404. The server stores context_client_id but counts only contact_id as the primary parent. Create, audit event, and idempotency record commit atomically. Response returns {id, parent, type, summary, dueAt, completedAt:null, createdBy, createdAt, version}; Contact parent responses include the relationship context clientId.
 
 **Update — PATCH /activities/{activityId}**
 
-Closed body allows only optional type, summary, and dueAt; at least one must be present. type is the same enum; summary 1–4,000; dueAt nullable UTC timestamp. Parent, workspace, creator, completion fields, and audit fields are immutable. Requires If-Match version; stale version returns 409. Actor must have activity.update_own and be creator, or Owner. Response returns updated resource/version and audit ID.
+Closed body allows only optional type, summary, and dueAt; at least one must be present. type is the same enum; summary 1–4,000; dueAt nullable UTC timestamp. Parent, context client, workspace, creator, completion fields, and audit fields are immutable. Requires If-Match version; stale version returns 409. Actor must have activity.update_own and be creator, or Owner. Response returns updated resource/version and audit ID.
 
 **Complete — POST /activities/{activityId}/complete**
 
@@ -611,7 +612,7 @@ CHECK (
 )
 ~~~
 
-Each parent FK is composite with workspace_id. Contact-parent insertion additionally verifies a current same-workspace client relationship in the write transaction. Parent changes are rejected at both API and repository layer.
+Each primary parent FK is composite with workspace_id. For a Contact parent, context_client_id is also a composite workspace FK to clients; a trigger and the write transaction verify that a current client_contacts row exists for (workspace_id, context_client_id, contact_id). A CHECK requires context_client_id IS NOT NULL exactly when contact_id IS NOT NULL, and requires it NULL for other parent types. Parent changes are rejected at both API and repository layer.
 
 ### 8.8 Mutation endpoint contract catalogue
 
@@ -728,7 +729,25 @@ CHECK ((lead_id IS NOT NULL) + (client_id IS NOT NULL) +
 CHECK ((lead_id IS NOT NULL) + (client_id IS NOT NULL) = 1); -- opportunities
 ~~~
 
-The migration must also define BEFORE INSERT and BEFORE UPDATE overlap triggers for client_contacts. The trigger's conflict query is scoped to identical workspace_id/client_id/contact_id and uses: existing.valid_to IS NULL OR NEW.valid_from < existing.valid_to, AND NEW.valid_to IS NULL OR existing.valid_from < NEW.valid_to. It excludes OLD.id on UPDATE. A second trigger/query applies the same overlap predicate to rows where both OLD/NEW and existing rows are is_primary=1 for the same workspace/client. Trigger failures use stable application error mapping; SQLite text is not exposed to clients.
+The migration must also define BEFORE INSERT and BEFORE UPDATE overlap triggers for client_contacts. Representative executable trigger structure (repeat for UPDATE while excluding OLD.id) is:
+
+~~~sql
+CREATE TRIGGER trg_client_contacts_no_overlap_insert
+BEFORE INSERT ON client_contacts
+WHEN EXISTS (
+  SELECT 1 FROM client_contacts AS existing
+  WHERE existing.workspace_id = NEW.workspace_id
+    AND existing.client_id = NEW.client_id
+    AND existing.contact_id = NEW.contact_id
+    AND (existing.valid_to IS NULL OR NEW.valid_from < existing.valid_to)
+    AND (NEW.valid_to IS NULL OR existing.valid_from < NEW.valid_to)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'CONTACT_RELATIONSHIP_CONFLICT');
+END;
+~~~
+
+UPDATE trigger excludes the row being updated with existing.id <> OLD.id. The primary-overlap guard uses the same predicates, adds existing.is_primary = 1 AND NEW.is_primary = 1, and scopes by workspace_id/client_id. An Activity Contact-context trigger rejects INSERT/UPDATE when no current client_contacts row exists for (workspace_id, context_client_id, contact_id). Trigger failures use stable application error mapping; SQLite text is not exposed to clients.
 
 
 - Use explicit transactions for conversion, stage transitions, and multi-row relationship changes.
