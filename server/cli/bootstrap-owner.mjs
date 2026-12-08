@@ -4,7 +4,7 @@ import { stdin, stdout } from 'node:process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createReviewStore } from '../storage/review-store.mjs';
 import { createSecurityAnchor } from '../security/security-anchor.mjs';
-import { hashOpaqueToken, hashPassword, normalizeEmail } from '../security/auth.mjs';
+import { hashOpaqueToken, hashPassword, isValidEmail, normalizeEmail } from '../security/auth.mjs';
 
 async function ask(prompt) {
   const prompts = createInterface({ input: stdin, output: stdout });
@@ -61,7 +61,7 @@ async function main() {
 
     const email = (await ask('Owner email: ')).trim();
     const displayName = (await ask('Owner display name: ')).trim();
-    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !displayName || displayName.length > 160) {
+    if (!isValidEmail(email) || !displayName || displayName.length > 160) {
       throw new Error('A valid owner email and display name are required.');
     }
 
