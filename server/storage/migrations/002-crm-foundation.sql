@@ -459,14 +459,15 @@ CREATE TABLE owner_bootstrap_state (
   pending_password_hash TEXT,
   pending_recovery_secret_hash TEXT,
   pending_recovery_secret_expires_at TEXT,
+  pending_backup_sha256 TEXT,
   CHECK (
     (pending_recovery_operation_id IS NULL AND pending_recovery_generation IS NULL
       AND pending_password_hash IS NULL AND pending_recovery_secret_hash IS NULL
-      AND pending_recovery_secret_expires_at IS NULL)
+      AND pending_recovery_secret_expires_at IS NULL AND pending_backup_sha256 IS NULL)
     OR
     (pending_recovery_operation_id IS NOT NULL AND pending_recovery_generation = security_generation_mirror + 1
       AND pending_password_hash IS NOT NULL AND pending_recovery_secret_hash IS NOT NULL
-      AND pending_recovery_secret_expires_at IS NOT NULL)
+      AND pending_recovery_secret_expires_at IS NOT NULL AND length(pending_backup_sha256) = 64)
   ),
   CHECK ((completed_at IS NULL AND completed_by_user_id IS NULL)
       OR (completed_at IS NOT NULL AND completed_by_user_id IS NOT NULL)),
