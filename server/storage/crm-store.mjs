@@ -650,6 +650,184 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    createClient({ actor, payload, idempotency, clientId, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may create clients directly.');
+        const normalizedName = payload.name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+        const candidates = queryAll(database, `
+          SELECT id,name,website_host FROM clients
+          WHERE workspace_id = ? AND normalized_name = ? AND status = 'active'
+          ORDER BY created_at DESC LIMIT 10
+        `, [actor.workspaceId, normalizedName]);
+        if (candidates.length) throw crmError(409, 'DUPLICATE_CLIENT_REVIEW_REQUIRED', 'A client with this normalized name already exists.', { candidates });
+        database.run(`
+          INSERT INTO clients (id,workspace_id,name,normalized_name,website_host,status,created_by_user_id,created_at,updated_at,version)
+          VALUES (?,?,?,?,?,'active',?,?,?,1)
+        `, [clientId, actor.workspaceId, payload.name.trim(), normalizedName, payload.websiteHost ?? null, actor.actorId, idempotency.now, idempotency.now]);
+        const client = { id: clientId, name: payload.name.trim(), websiteHost: payload.websiteHost ?? null, status: 'active', version: 1 };
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'client.created', entityType: 'client', entityId: clientId,
+          after: client, reason: payload.reason ?? null, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { client } } };
+      });
+    },
+
+    updateClient({ actor, clientId, expectedVersion, changes, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const client = queryOne(database, 'SELECT * FROM clients WHERE workspace_id = ? AND id = ? AND status = \'active\'', [actor.workspaceId, clientId]);
+        if (!client) throw crmError(404, 'CLIENT_NOT_FOUND', 'Client was not found.');
+        const canUpdate = actor.role === 'agency_owner' || Boolean(queryOne(database, `
+          SELECT 1 FROM client_access_grants
+          WHERE workspace_id = ? AND client_id = ? AND subject_user_id = ?
+            AND scope_key = 'client.update_profile' AND status = 'active'
+            AND (starts_at IS NULL OR starts_at <= ?)
+            AND (expires_at IS NULL OR expires_at > ?)
+        `, [actor.workspaceId, clientId, actor.actorId, idempotency.now, idempotency.now]));
+        if (!canUpdate) throw crmError(403, 'CLIENT_UPDATE_FORBIDDEN', 'The actor does not have client.update_profile scope.');
+        if (client.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The client has changed since it was loaded.');
+        const name = changes.name ?? client.name;
+        const normalizedName = name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+        const websiteHost = Object.hasOwn(changes, 'websiteHost') ? changes.websiteHost : client.website_host;
+        database.run(`
+          UPDATE clients SET name = ?,normalized_name = ?,website_host = ?,updated_at = ?,version = version + 1
+          WHERE workspace_id = ? AND id = ? AND version = ?
+        `, [name, normalizedName, websiteHost, idempotency.now, actor.workspaceId, clientId, expectedVersion]);
+        const updated = queryOne(database, 'SELECT * FROM clients WHERE workspace_id = ? AND id = ?', [actor.workspaceId, clientId]);
+        const mapped = { id: updated.id, name: updated.name, websiteHost: updated.website_host, version: updated.version, updatedAt: updated.updated_at };
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'client.updated', entityType: 'client', entityId: clientId,
+          before: { name: client.name, websiteHost: client.website_host, version: client.version },
+          after: mapped, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { client: mapped } } };
+      });
+    },
+
+    listContacts({ actor, search }) {
+      const clauses = ['c.workspace_id = ?'];
+      const values = [actor.workspaceId];
+      if (actor.role !== 'agency_owner') {
+        clauses.push(`EXISTS (
+          SELECT 1 FROM client_contacts cc
+          JOIN client_access_grants g ON g.workspace_id = cc.workspace_id AND g.client_id = cc.client_id
+          WHERE cc.workspace_id = c.workspace_id AND cc.contact_id = c.id AND cc.valid_to IS NULL
+            AND g.subject_user_id = ? AND g.status = 'active'
+            AND g.scope_key IN ('client.read','contact.read','contact.link')
+            AND (g.starts_at IS NULL OR g.starts_at <= ?)
+            AND (g.expires_at IS NULL OR g.expires_at > ?)
+        )`);
+        const now = new Date().toISOString();
+        values.push(actor.actorId, now, now);
+      }
+      if (search) {
+        clauses.push('(c.first_name LIKE ? OR c.last_name LIKE ? OR c.email LIKE ? OR c.phone LIKE ?)');
+        const pattern = `%${search}%`;
+        values.push(pattern, pattern, pattern, pattern);
+      }
+      return queryAll(getDatabase(), `
+        SELECT c.id,c.first_name,c.last_name,c.email,c.phone,c.job_title,c.created_at,c.updated_at,c.version
+        FROM contacts c WHERE ${clauses.join(' AND ')}
+        ORDER BY c.last_name COLLATE NOCASE,c.first_name COLLATE NOCASE,c.id LIMIT 100
+      `, values).map((row) => ({
+        id: row.id, firstName: row.first_name, lastName: row.last_name, email: row.email,
+        phone: row.phone, jobTitle: row.job_title, createdAt: row.created_at,
+        updatedAt: row.updated_at, version: row.version,
+      }));
+    },
+
+    createContact({ actor, payload, idempotency, contactId, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may create unlinked contacts.');
+        const normalizedEmail = payload.email ? payload.email.normalize('NFKC').trim().toLowerCase() : null;
+        const normalizedPhone = payload.phone ? payload.phone.replace(/[^+0-9]/g, '') : null;
+        if (normalizedEmail) {
+          const existing = queryOne(database, 'SELECT id FROM contacts WHERE workspace_id = ? AND normalized_email = ?', [actor.workspaceId, normalizedEmail]);
+          if (existing) throw crmError(409, 'DUPLICATE_CONTACT', 'A contact with this email already exists.', { contactId: existing.id });
+        }
+        database.run(`
+          INSERT INTO contacts (
+            id,workspace_id,first_name,last_name,email,normalized_email,phone,normalized_phone,
+            job_title,created_by_user_id,created_at,updated_at,version
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1)
+        `, [
+          contactId, actor.workspaceId, payload.firstName.trim(), payload.lastName?.trim() || '',
+          payload.email?.trim() || null, normalizedEmail, payload.phone?.trim() || null,
+          normalizedPhone, payload.jobTitle?.trim() || null, actor.actorId, idempotency.now, idempotency.now,
+        ]);
+        const contact = { id: contactId, firstName: payload.firstName.trim(), lastName: payload.lastName?.trim() || '', email: payload.email?.trim() || null, phone: payload.phone?.trim() || null, jobTitle: payload.jobTitle?.trim() || null, version: 1 };
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'contact.created', entityType: 'contact', entityId: contactId,
+          after: contact, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { contact } } };
+      });
+    },
+
+    linkClientContact({ actor, clientId, contactId, relationshipTitle, isPrimary, isBillingContact, validFrom, idempotency, relationshipId, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const client = queryOne(database, 'SELECT id FROM clients WHERE workspace_id = ? AND id = ? AND status = \'active\'', [actor.workspaceId, clientId]);
+        const contact = queryOne(database, 'SELECT id FROM contacts WHERE workspace_id = ? AND id = ?', [actor.workspaceId, contactId]);
+        if (!client || !contact) throw crmError(404, 'CLIENT_OR_CONTACT_NOT_FOUND', 'Client or contact was not found.');
+        const canLink = actor.role === 'agency_owner' || Boolean(queryOne(database, `
+          SELECT 1 FROM client_access_grants
+          WHERE workspace_id = ? AND client_id = ? AND subject_user_id = ?
+            AND scope_key = 'contact.link' AND status = 'active'
+            AND (starts_at IS NULL OR starts_at <= ?)
+            AND (expires_at IS NULL OR expires_at > ?)
+        `, [actor.workspaceId, clientId, actor.actorId, idempotency.now, idempotency.now]));
+        if (!canLink) throw crmError(403, 'CONTACT_LINK_FORBIDDEN', 'The actor does not have contact.link scope for this client.');
+        const existing = queryOne(database, 'SELECT id FROM client_contacts WHERE workspace_id = ? AND client_id = ? AND contact_id = ? AND valid_to IS NULL', [actor.workspaceId, clientId, contactId]);
+        if (existing) throw crmError(409, 'CONTACT_ALREADY_LINKED', 'This contact is already linked to the client.');
+        if (isPrimary) {
+          const primary = queryOne(database, 'SELECT id FROM client_contacts WHERE workspace_id = ? AND client_id = ? AND valid_to IS NULL AND is_primary = 1', [actor.workspaceId, clientId]);
+          if (primary) throw crmError(409, 'PRIMARY_CONTACT_EXISTS', 'The client already has an active primary contact.');
+        }
+        database.run(`
+          INSERT INTO client_contacts (
+            id,workspace_id,client_id,contact_id,relationship_title,is_primary,is_billing_contact,
+            valid_from,created_at,version
+          ) VALUES (?,?,?,?,?,?,?,?,?,1)
+        `, [relationshipId, actor.workspaceId, clientId, contactId, relationshipTitle ?? null, isPrimary ? 1 : 0, isBillingContact ? 1 : 0, validFrom ?? idempotency.now, idempotency.now]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'client.contact_linked', entityType: 'client', entityId: clientId,
+          after: { relationshipId, contactId, isPrimary: Boolean(isPrimary), isBillingContact: Boolean(isBillingContact) }, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { relationshipId, clientId, contactId, isPrimary: Boolean(isPrimary), isBillingContact: Boolean(isBillingContact) } } };
+      });
+    },
+
+    unlinkClientContact({ actor, clientId, contactId, reason, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const relationship = queryOne(database, 'SELECT * FROM client_contacts WHERE workspace_id = ? AND client_id = ? AND contact_id = ? AND valid_to IS NULL', [actor.workspaceId, clientId, contactId]);
+        if (!relationship) throw crmError(404, 'CLIENT_CONTACT_NOT_FOUND', 'The active client/contact relationship was not found.');
+        const canLink = actor.role === 'agency_owner' || Boolean(queryOne(database, `
+          SELECT 1 FROM client_access_grants
+          WHERE workspace_id = ? AND client_id = ? AND subject_user_id = ?
+            AND scope_key = 'contact.link' AND status = 'active'
+            AND (starts_at IS NULL OR starts_at <= ?)
+            AND (expires_at IS NULL OR expires_at > ?)
+        `, [actor.workspaceId, clientId, actor.actorId, idempotency.now, idempotency.now]));
+        if (!canLink) throw crmError(403, 'CONTACT_LINK_FORBIDDEN', 'The actor does not have contact.link scope for this client.');
+        database.run(`
+          UPDATE client_contacts SET valid_to = ?,ended_at = ?,ended_by_user_id = ?,
+            is_primary = 0,is_billing_contact = 0,version = version + 1
+          WHERE id = ? AND valid_to IS NULL
+        `, [idempotency.now, idempotency.now, actor.actorId, relationship.id]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'client.contact_unlinked', entityType: 'client', entityId: clientId,
+          before: { relationshipId: relationship.id, contactId, isPrimary: Boolean(relationship.is_primary) },
+          reason, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { relationshipId: relationship.id, clientId, contactId, endedAt: idempotency.now } } };
+      });
+    },
+
     listClients({ actor }) {
       const clauses = ['c.workspace_id = ?', "c.status = 'active'"];
       const values = [actor.workspaceId];
