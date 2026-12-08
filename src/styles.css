@@ -71,3 +71,8 @@ html[dir=rtl] .intake-form input,html[dir=rtl] .intake-form textarea{text-align:
 .crm-checkbox-label{display:flex!important;align-items:center;gap:8px}
 .crm-checkbox-label input{width:auto!important}
 @media(max-width:650px){.crm-compact-form{grid-template-columns:1fr}.crm-compact-form .intake-footer{grid-column:auto}}
+
+.crm-detail-actions{display:flex;justify-content:flex-start;gap:8px}
+.crm-lead-row .button{flex:none}
+.crm-duplicate-result{max-height:220px;overflow:auto;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--soft);color:var(--ink);font-size:9px;white-space:pre-wrap;overflow-wrap:anywhere}
+.crm-entity-panel h3,.crm-entity-panel h4{margin:4px 0 8px;font-size:12px}
