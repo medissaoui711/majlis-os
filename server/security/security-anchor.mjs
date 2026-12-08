@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 function canonicalPayload(payload) {
@@ -54,6 +54,10 @@ export function createSecurityAnchor({ dataDirectory, env = process.env }) {
       closeSync(descriptor);
       descriptor = undefined;
       renameSync(temporaryPath, anchorPath);
+      if (process.platform !== 'win32') {
+        const directoryDescriptor = openSync(path.dirname(anchorPath), 'r');
+        try { fsyncSync(directoryDescriptor); } finally { closeSync(directoryDescriptor); }
+      }
     } catch (error) {
       if (descriptor !== undefined) closeSync(descriptor);
       try { unlinkSync(temporaryPath); } catch (cleanupError) {
@@ -67,6 +71,8 @@ export function createSecurityAnchor({ dataDirectory, env = process.env }) {
   function read() {
     configuration();
     if (!existsSync(anchorPath)) throw new Error('Security anchor is missing; authenticated access is disabled.');
+    const anchorStat = lstatSync(anchorPath);
+    if (!anchorStat.isFile() || anchorStat.isSymbolicLink()) throw new Error('Security anchor must be a regular non-symlink file.');
     let document;
     try {
       document = JSON.parse(readFileSync(anchorPath, 'utf8'));
