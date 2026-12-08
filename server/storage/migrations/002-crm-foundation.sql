@@ -417,6 +417,7 @@ CREATE TABLE auth_sessions (
   id TEXT PRIMARY KEY NOT NULL,
   user_id TEXT NOT NULL,
   token_hash TEXT NOT NULL UNIQUE,
+  csrf_token_hash TEXT NOT NULL CHECK (length(csrf_token_hash) = 64),
   security_generation INTEGER NOT NULL CHECK (security_generation >= 0),
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL,
