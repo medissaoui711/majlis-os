@@ -67,7 +67,15 @@ async function verifyBackup(backupPath, dataDirectory) {
     if (foreignKeys.length) throw new Error('SQLite backup contains foreign-key violations.');
     const tables = database.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='owner_bootstrap_state'");
     if (!tables.length) throw new Error('The backup does not contain the CRM owner bootstrap state.');
-    return createHash('sha256').update(bytes).digest('hex');
+    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const manifestPath = `${resolved}.sha256`;
+    if (!existsSync(manifestPath) || lstatSync(manifestPath).isSymbolicLink() || !lstatSync(manifestPath).isFile()) {
+      throw new Error('The backup SHA-256 manifest is missing or invalid.');
+    }
+    const manifest = readFileSync(manifestPath, 'utf8');
+    const expectedHash = manifest.match(/^([a-f0-9]{64})\\s/m)?.[1];
+    if (!expectedHash || expectedHash !== sha256) throw new Error('The backup does not match its SHA-256 manifest.');
+    return sha256;
   } finally {
     database.close();
   }
