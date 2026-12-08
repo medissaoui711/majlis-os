@@ -32,12 +32,13 @@ beforeEach(async () => {
     VALUES ('${userId}','sales@example.test','sales@example.test','Sales User','hash','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
   database.run(`INSERT INTO workspace_memberships (workspace_id,user_id,role,status,created_at,updated_at)
     VALUES ('${workspaceId}','${userId}','sales','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
+  const ownerId = '00000000-0000-4000-8000-000000000012';
   database.run(`INSERT INTO users (id,email,normalized_email,display_name,password_hash,status,created_at,updated_at)
-    VALUES ('00000000-0000-4000-8000-000000000010','owner@example.test','owner@example.test','Owner','hash','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
+    VALUES ('${ownerId}','owner@example.test','owner@example.test','Owner','hash','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
   database.run(`INSERT INTO workspace_memberships (workspace_id,user_id,role,status,created_at,updated_at)
-    VALUES ('${workspaceId}','00000000-0000-4000-8000-000000000010','agency_owner','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
+    VALUES ('${workspaceId}','${ownerId}','agency_owner','active','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')`);
   database.run(`INSERT INTO workspace_permission_grants (id,workspace_id,subject_user_id,permission_key,granted_by_user_id,status,created_at,reason)
-    VALUES ('grant-lead-convert','${workspaceId}','${userId}','lead.convert','00000000-0000-4000-8000-000000000010','active','2026-01-01T00:00:00.000Z','API integration test grant')`);
+    VALUES ('grant-lead-convert','${workspaceId}','${userId}','lead.convert','${ownerId}','active','2026-01-01T00:00:00.000Z','API integration test grant')`);
   store = createCrmStore(() => database, () => {});
   sessionToken = 'session-token-for-crm-api-test-000000000000000000000000000000';
   csrfToken = 'csrf-token-for-crm-api-test-000000000000000000000000000000';
