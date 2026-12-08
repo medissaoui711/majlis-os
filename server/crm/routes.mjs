@@ -55,6 +55,9 @@ function idempotencyMeta(req, route) {
     key: req.get('Idempotency-Key'),
     requestHash: requestHash(req.body || {}),
     now: new Date().toISOString(),
+    reauthorizeReplay: (_database, response) => req.crmStore.authorizeIdempotencyReplay({
+      actor: req.auth, route, response, now: new Date().toISOString(),
+    }),
   };
 }
 
@@ -90,6 +93,7 @@ function canCreateLead(role) {
 
 export function createCrmRouter({ crmStore, securityAnchor }) {
   const router = Router();
+  router.use((req, _res, next) => { req.crmStore = crmStore; next(); });
   router.use(createRequireAuth({ crmStore, securityAnchor }));
 
   router.get('/activities', (req, res) => {
