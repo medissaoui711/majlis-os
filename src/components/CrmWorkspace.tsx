@@ -238,6 +238,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   onLogout: () => Promise<void>;
 }) {
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [section, setSection] = useState<'leads' | 'clients' | 'contacts'>('leads');
   const [companyName, setCompanyName] = useState('');
   const [source, setSource] = useState('referral');
   const [needSummary, setNeedSummary] = useState('');
@@ -262,7 +263,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
     }
   }
 
-  useEffect(() => { void loadLeads(); }, []);
+  useEffect(() => { if (section === 'leads') void loadLeads(); }, [section]);
 
   async function signOut() {
     try {
@@ -309,10 +310,16 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   return <div className="dashboard crm-dashboard">
     <div className="welcome-row"><div>
       <div className="eyebrow">{ar ? 'إدارة العملاء' : 'CUSTOMER RELATIONSHIP MANAGEMENT'}</div>
-      <h1>{ar ? 'العملاء المحتملون' : 'Leads'}</h1>
-      <p>{ar ? 'استقبال العملاء المحتملين ومتابعة التأهيل والتحويل.' : 'Capture prospects and manage qualification through conversion.'}</p>
+      <h1>{section === 'leads' ? (ar ? 'العملاء المحتملون' : 'Leads') : section === 'clients' ? (ar ? 'العملاء' : 'Clients') : (ar ? 'جهات الاتصال' : 'Contacts')}</h1>
+      <p>{section === 'leads' ? (ar ? 'استقبال العملاء المحتملين ومتابعة التأهيل والتحويل.' : 'Capture prospects and manage qualification through conversion.') : section === 'clients' ? (ar ? 'إدارة حسابات العملاء وعلاقاتهم.' : 'Manage client accounts and relationships.') : (ar ? 'إدارة جهات الاتصال وصلاحيات الوصول.' : 'Manage contacts and scoped access.')}</p>
     </div><div className="crm-session"><span>{user.displayName} · {user.role.replaceAll('_',' ')}</span><button className="button outline" onClick={() => void signOut()}>{ar ? 'تسجيل الخروج' : 'Sign out'}</button></div></div>
 
+    <nav className="crm-section-nav" aria-label={ar ? 'أقسام CRM' : 'CRM sections'}>
+      <button className={section === 'leads' ? 'crm-section-tab active' : 'crm-section-tab'} onClick={() => setSection('leads')}>{ar ? 'العملاء المحتملون' : 'Leads'}</button>
+      <button className={section === 'clients' ? 'crm-section-tab active' : 'crm-section-tab'} onClick={() => setSection('clients')}>{ar ? 'العملاء' : 'Clients'}</button>
+      <button className={section === 'contacts' ? 'crm-section-tab active' : 'crm-section-tab'} onClick={() => setSection('contacts')}>{ar ? 'جهات الاتصال' : 'Contacts'}</button>
+    </nav>
+    {section === 'leads' ? <>
     <section className="panel intake-panel">
       <div className="panel-heading"><div><h2>{ar ? 'إضافة عميل محتمل' : 'Create a lead'}</h2><p>{ar ? 'يُسند السجل تلقائياً إلى المستخدم الحالي.' : 'The lead is assigned to the authenticated user automatically.'}</p></div><span className="protected-pill">{ar ? 'محمي' : 'Protected'}</span></div>
       <form className="intake-form" onSubmit={createLead}>
@@ -334,5 +341,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
         </article>)}</div>
         : <div className="reviews-empty">{ar ? 'لا توجد سجلات بعد.' : 'No leads yet.'}</div>}
     </section>
+    </> : section === 'clients' ? <ClientWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
+      : <ContactWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />}
   </div>;
 }
