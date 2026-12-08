@@ -1,10 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { hashOpaqueToken, hashPassword, normalizeEmail, verifyPassword } from '../server/security/auth.mjs';
+import { hashOpaqueToken, hashPassword, isValidEmail, normalizeEmail, verifyPassword } from '../server/security/auth.mjs';
 
 describe('local authentication primitives', () => {
   it('normalizes email consistently without changing stored display values', () => {
     expect(normalizeEmail('  User@Example.TEST  ')).toBe('user@example.test');
     expect(normalizeEmail('ＡＤＭＩＮ@example.test')).toBe('admin@example.test');
+  });
+
+  it('validates owner email input with a single RFC-style address shape', () => {
+    expect(isValidEmail('owner@example.test')).toBe(true);
+    expect(isValidEmail('  owner@example.test  ')).toBe(false);
+    expect(isValidEmail('owner\\\\s@example.test')).toBe(false);
+    expect(isValidEmail('owner@example')).toBe(false);
+    expect(isValidEmail('x'.repeat(250) + '@example.test')).toBe(false);
   });
 
   it('hashes passwords with a salted scrypt record and verifies only the matching password', async () => {
