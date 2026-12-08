@@ -745,7 +745,7 @@ export function createCrmStore(getDatabase, persist) {
       };
     },
 
-    createActivity({ actor, parent, type, summary, dueAt, idempotency, activityId, auditId }) {
+    createActivity({ actor, parent, type, summary, dueAt, reason, idempotency, activityId, auditId }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         if (parent.type === 'lead') {
           const lead = queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, parent.id]);
@@ -784,7 +784,7 @@ export function createCrmStore(getDatabase, persist) {
         insertAudit(database, {
           id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
           action: 'activity.created', entityType: 'activity', entityId: activityId,
-          after: { id: activityId, parent, type, summary: summary.trim(), dueAt: dueAt ?? null }, at: idempotency.now,
+          after: { id: activityId, parent, type, summary: summary.trim(), dueAt: dueAt ?? null }, reason, at: idempotency.now,
         });
         return { status: 201, body: { data: { activity: {
           id: activityId, parent, type, summary: summary.trim(), dueAt: dueAt ?? null,
@@ -807,20 +807,21 @@ export function createCrmStore(getDatabase, persist) {
           ));
         if (!canUpdate) throw crmError(403, 'ACTIVITY_UPDATE_FORBIDDEN', 'The actor cannot update this Activity.');
         if (activity.completed_at) throw crmError(409, 'ACTIVITY_ALREADY_COMPLETED', 'A completed Activity cannot be edited.');
+        const type = Object.hasOwn(changes, 'type') ? changes.type : activity.type;
         const summary = Object.hasOwn(changes, 'summary') ? changes.summary.trim() : activity.summary;
         const dueAt = Object.hasOwn(changes, 'dueAt') ? changes.dueAt : activity.due_at;
-        database.run('UPDATE activities SET summary = ?,due_at = ?,updated_at = ?,version = version + 1 WHERE workspace_id = ? AND id = ? AND version = ?', [
-          summary, dueAt, idempotency.now, actor.workspaceId, activityId, expectedVersion,
+        database.run('UPDATE activities SET type = ?,summary = ?,due_at = ?,updated_at = ?,version = version + 1 WHERE workspace_id = ? AND id = ? AND version = ?', [
+          type, summary, dueAt, idempotency.now, actor.workspaceId, activityId, expectedVersion,
         ]);
         const updated = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
         insertAudit(database, {
           id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
           action: 'activity.updated', entityType: 'activity', entityId: activityId,
-          before: { summary: activity.summary, dueAt: activity.due_at, version: activity.version },
-          after: { summary, dueAt, version: updated.version }, at: idempotency.now,
+          before: { type: activity.type, summary: activity.summary, dueAt: activity.due_at, version: activity.version },
+          after: { type, summary, dueAt, version: updated.version }, at: idempotency.now,
         });
         return { status: 200, body: { data: { activity: {
-          id: updated.id, summary: updated.summary, dueAt: updated.due_at, version: updated.version,
+          id: updated.id, type: updated.type, summary: updated.summary, dueAt: updated.due_at, version: updated.version,
         } } } };
       });
     },
