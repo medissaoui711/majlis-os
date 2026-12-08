@@ -101,6 +101,9 @@ async function main() {
     let operationId;
     let generation;
     if (state.pending_recovery_operation_id) {
+      if (state.pending_backup_sha256 !== backupHash) {
+        throw new Error('The verified backup does not match the backup recorded for the pending recovery operation.');
+      }
       operationId = state.pending_recovery_operation_id;
       generation = state.pending_recovery_generation;
       if (anchorState.generation === state.security_generation_mirror) {
