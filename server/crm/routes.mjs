@@ -49,6 +49,7 @@ function idempotencyMeta(req, route) {
   return {
     workspaceId: req.auth.workspaceId,
     actorId: req.auth.actorId,
+    role: req.auth.role,
     method: req.method,
     route,
     key: req.get('Idempotency-Key'),
