@@ -835,45 +835,6 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
-    listAuditEvents({ actor, entityType, entityId, limit = 100 }) {
-      const database = getDatabase();
-      const clauses = ['workspace_id = ?'];
-      const values = [actor.workspaceId];
-      if (entityType) { clauses.push('entity_type = ?'); values.push(entityType); }
-      if (entityId) { clauses.push('entity_id = ?'); values.push(entityId); }
-      if (actor.role !== 'agency_owner') {
-        const now = new Date().toISOString();
-        clauses.push(`(
-          (entity_type = 'lead' AND EXISTS (SELECT 1 FROM leads l WHERE l.workspace_id = audit_events.workspace_id
-            AND l.id = audit_events.entity_id AND (l.owner_user_id = ? OR EXISTS (
-              SELECT 1 FROM workspace_permission_grants g WHERE g.workspace_id = audit_events.workspace_id
-                AND g.subject_user_id = ? AND g.permission_key = 'lead.read.all' AND g.status = 'active'
-                AND (g.expires_at IS NULL OR g.expires_at > ?)))))
-          OR (entity_type = 'opportunity' AND EXISTS (SELECT 1 FROM opportunities o WHERE o.workspace_id = audit_events.workspace_id
-            AND o.id = audit_events.entity_id AND (o.owner_user_id = ? OR EXISTS (
-              SELECT 1 FROM client_access_grants g WHERE g.workspace_id = o.workspace_id AND g.client_id = o.client_id
-                AND g.subject_user_id = ? AND g.scope_key = 'opportunity.read' AND g.status = 'active'
-                AND (g.starts_at IS NULL OR g.starts_at <= ?) AND (g.expires_at IS NULL OR g.expires_at > ?)))))
-          OR (entity_type = 'client' AND EXISTS (SELECT 1 FROM client_access_grants g WHERE g.workspace_id = audit_events.workspace_id
-            AND g.client_id = audit_events.entity_id AND g.subject_user_id = ? AND g.scope_key = 'client.read'
-            AND g.status = 'active' AND (g.starts_at IS NULL OR g.starts_at <= ?) AND (g.expires_at IS NULL OR g.expires_at > ?)))
-        )`);
-        values.push(actor.actorId, actor.actorId, now, actor.actorId, actor.actorId, now, now, actor.actorId, now, now);
-      }
-      values.push(Math.min(Math.max(Number(limit) || 100, 1), 100));
-      return queryAll(database, `
-        SELECT id,actor_user_id,actor_type,action,entity_type,entity_id,before_json,after_json,reason,correlation_id,occurred_at
-        FROM audit_events WHERE ${clauses.join(' AND ')}
-        ORDER BY occurred_at DESC,id DESC LIMIT ?
-      `, values).map((row) => ({
-        id: row.id, actorUserId: row.actor_user_id, actorType: row.actor_type,
-        action: row.action, entityType: row.entity_type, entityId: row.entity_id,
-        before: row.before_json ? JSON.parse(row.before_json) : null,
-        after: row.after_json ? JSON.parse(row.after_json) : null,
-        reason: row.reason, correlationId: row.correlation_id, occurredAt: row.occurred_at,
-      }));
-    },
-
     listOpportunities({ actor, clientId, stageKey, limit = 100 }) {
       const clauses = ['o.workspace_id = ?'];
       const values = [actor.workspaceId];
