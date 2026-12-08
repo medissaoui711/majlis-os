@@ -435,6 +435,88 @@ function OpportunityWorkspace({ csrfToken, locale, role }: { csrfToken: string; 
   </section>;
 }
 
+type ActivityParent = { type: 'lead' | 'client' | 'opportunity' | 'contact'; id: string; clientId?: string };
+type Activity = { id: string; type: string; summary: string; dueAt: string | null; completedAt: string | null; version: number };
+
+function ActivityPanel({ parent, csrfToken, locale }: { parent: ActivityParent; csrfToken: string; locale: 'en' | 'ar' }) {
+  const [activities, setActivities] = useState<Activity[]>([]);
+  const [type, setType] = useState('note');
+  const [summary, setSummary] = useState('');
+  const [dueAt, setDueAt] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(true);
+  const ar = locale === 'ar';
+
+  const query = parent.type === 'contact'
+    ? `contactId=${encodeURIComponent(parent.id)}&contextClientId=${encodeURIComponent(parent.clientId || '')}`
+    : `${parent.type}Id=${encodeURIComponent(parent.id)}`;
+
+  async function load() {
+    setLoading(true);
+    try {
+      const response = await fetch(`/api/crm/activities?${query}`, { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load activities.'));
+      setActivities(data.data?.activities || []);
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to load activities.'); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { void load(); }, [parent.type, parent.id, parent.clientId]);
+
+  async function createActivity(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(''); setNotice('');
+    try {
+      const response = await fetch('/api/crm/activities', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({
+          parent, type, summary, dueAt: dueAt ? new Date(dueAt).toISOString() : null,
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to create activity.'));
+      setSummary(''); setDueAt('');
+      setNotice(ar ? 'تمت إضافة النشاط.' : 'Activity created.');
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to create activity.'); }
+  }
+
+  async function completeActivity(activity: Activity) {
+    setError(''); setNotice('');
+    try {
+      const response = await fetch(`/api/crm/activities/${activity.id}/complete`, {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ completed: true, reason: 'Completed from the CRM workspace.' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to complete activity.'));
+      setNotice(ar ? 'تم إكمال النشاط.' : 'Activity completed.');
+      await load();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Unable to complete activity.'); }
+  }
+
+  return <div className="crm-client-detail">
+    <h3>{ar ? 'الأنشطة والمتابعات' : 'Activities & follow-ups'}</h3>
+    <form className="intake-form crm-compact-form" onSubmit={createActivity}>
+      <label>{ar ? 'نوع النشاط' : 'Activity type'}<select value={type} onChange={(event) => setType(event.target.value)}>
+        {['note','call','meeting','email_record','follow_up'].map((value) => <option key={value} value={value}>{value}</option>)}
+      </select></label>
+      <label>{ar ? 'موعد الاستحقاق (اختياري)' : 'Due date (optional)'}<input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} /></label>
+      <label className="crm-full-field">{ar ? 'ملخص النشاط' : 'Activity summary'}<textarea required maxLength={4000} value={summary} onChange={(event) => setSummary(event.target.value)} rows={2} /></label>
+      <div className="intake-footer"><span>{ar ? 'يتطلب activity.create' : 'Requires activity.create'}</span><button className="button outline" type="submit">{ar ? 'إضافة نشاط' : 'Add activity'}</button></div>
+    </form>
+    {loading ? <small>{ar ? 'جارٍ تحميل الأنشطة…' : 'Loading activities…'}</small> : activities.map((activity) => <div className="crm-contact-row" key={activity.id}>
+      <span><strong>{activity.type} · {activity.summary}</strong><small>{activity.dueAt ? new Date(activity.dueAt).toLocaleString() : (ar ? 'دون موعد' : 'No due date')} · {activity.completedAt ? (ar ? 'مكتمل' : 'Completed') : (ar ? 'مفتوح' : 'Open')}</small></span>
+      {!activity.completedAt && <button className="button outline" type="button" onClick={() => void completeActivity(activity)}>{ar ? 'إكمال' : 'Complete'}</button>}
+    </div>)}
+    {error && <div className="notice error-notice" role="alert">{error}</div>}
+    {notice && <div className="notice" role="status">{notice}</div>}
+  </div>;
+}
+
 export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   user: AuthUser;
   csrfToken: string;
