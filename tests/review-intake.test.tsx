@@ -47,7 +47,7 @@ describe('review intake UI', () => {
   });
 
   it('submits a review and renders the returned in-session record', async () => {
-    render(<AppProvider><App /></App>);
+    render(<AppProvider><App /></AppProvider>);
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Review title' }), {
       target: { value: 'Review customer portal' },
