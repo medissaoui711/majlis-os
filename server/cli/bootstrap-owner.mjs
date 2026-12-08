@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -42,7 +43,7 @@ async function main() {
     if (!stdin.isTTY) throw new Error('Owner bootstrap requires an interactive local TTY.');
     store = await createReviewStore();
     const workspaceId = store.crm.workspaceId();
-    const anchor = createSecurityAnchor({ dataDirectory: store.databasePath.replace(/[\\/][^\\/]+$/, '') });
+    const anchor = createSecurityAnchor({ dataDirectory: path.dirname(store.databasePath) });
     const anchorState = anchor.initialize(workspaceId);
 
     const email = (await prompts.question('Owner email: ')).trim();
