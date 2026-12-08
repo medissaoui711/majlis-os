@@ -92,6 +92,129 @@ export function createCrmRouter({ crmStore, securityAnchor }) {
   const router = Router();
   router.use(createRequireAuth({ crmStore, securityAnchor }));
 
+  router.get('/clients', (req, res) => {
+    try {
+      const clients = crmStore.listClients({ actor: req.auth });
+      return res.set('Cache-Control', 'no-store').json({ data: { clients } });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.get('/clients/:clientId', (req, res) => {
+    try {
+      const client = crmStore.getClient({ actor: req.auth, clientId: req.params.clientId });
+      if (!client) return res.status(404).json({ error: { code: 'CLIENT_NOT_FOUND', message: 'Client was not found.' } });
+      return res.set('Cache-Control', 'no-store').json({ data: { client } });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.get('/clients/:clientId/access-grants', (req, res) => {
+    try {
+      const grants = crmStore.listClientAccessGrants({ actor: req.auth, clientId: req.params.clientId });
+      return res.set('Cache-Control', 'no-store').json({ data: { grants } });
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/clients/:clientId/access-grants', requireCsrf, (req, res) => {
+    const body = req.body;
+    const scopes = new Set(['client.read','client.update_profile','contact.read','contact.link','activity.read','activity.create','activity.update_own','opportunity.read','opportunity.propose_transition']);
+    if (!hasOnlyKeys(body, new Set(['userId','scopes','startsAt','expiresAt','reason']))
+      || typeof body.userId !== 'string' || !Array.isArray(body.scopes) || body.scopes.length < 1 || body.scopes.length > 9
+      || new Set(body.scopes).size !== body.scopes.length || body.scopes.some((scope: unknown) => typeof scope !== 'string' || !scopes.has(scope))
+      || (body.startsAt !== undefined && !validUtcTimestamp(body.startsAt))
+      || (body.expiresAt !== undefined && !validUtcTimestamp(body.expiresAt))
+      || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The client access grant payload is invalid.' } });
+    }
+    const now = new Date();
+    const startsAt = body.startsAt ?? null;
+    const expiresAt = body.expiresAt ?? null;
+    const effectiveStart = startsAt ? Date.parse(startsAt) : now.getTime();
+    if ((startsAt && Date.parse(startsAt) < now.getTime()) || (expiresAt && Date.parse(expiresAt) <= effectiveStart)) {
+      return res.status(422).json({ error: { code: 'INVALID_GRANT_TIME_RANGE', message: 'Grant start and expiry times are invalid.' } });
+    }
+    try {
+      const result = crmStore.createClientAccessGrants({
+        actor: req.auth, clientId: req.params.clientId, userId: body.userId, scopes: body.scopes,
+        startsAt, expiresAt, reason: body.reason.trim(),
+        idempotency: idempotencyMeta(req, `/clients/${req.params.clientId}/access-grants`),
+        grantIds: body.scopes.map(() => randomUUID()), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.delete('/clients/:clientId/access-grants/:grantId', requireCsrf, (req, res) => {
+    const body = req.body;
+    if (!hasOnlyKeys(body, new Set(['reason'])) || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'A revocation reason is required.' } });
+    }
+    try {
+      const result = crmStore.revokeClientAccessGrant({
+        actor: req.auth, clientId: req.params.clientId, grantId: req.params.grantId,
+        reason: body.reason.trim(),
+        idempotency: idempotencyMeta(req, `/clients/${req.params.clientId}/access-grants/${req.params.grantId}`),
+        auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/workspace/members/:userId/permission-grants', requireCsrf, (req, res) => {
+    const body = req.body;
+    const permissions = new Set(['lead.convert','lead.read.all']);
+    if (!hasOnlyKeys(body, new Set(['permissions','expiresAt','reason']))
+      || !Array.isArray(body.permissions) || body.permissions.length < 1 || body.permissions.length > 2
+      || new Set(body.permissions).size !== body.permissions.length
+      || body.permissions.some((permission: unknown) => typeof permission !== 'string' || !permissions.has(permission))
+      || (body.expiresAt !== undefined && !validUtcTimestamp(body.expiresAt))
+      || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The workspace permission grant payload is invalid.' } });
+    }
+    const expiresAt = body.expiresAt ?? null;
+    if (expiresAt && Date.parse(expiresAt) <= Date.now()) {
+      return res.status(422).json({ error: { code: 'INVALID_GRANT_EXPIRY', message: 'Grant expiry must be in the future.' } });
+    }
+    try {
+      const result = crmStore.createWorkspacePermissionGrants({
+        actor: req.auth, userId: req.params.userId, permissions: body.permissions,
+        expiresAt, reason: body.reason.trim(),
+        idempotency: idempotencyMeta(req, `/workspace/members/${req.params.userId}/permission-grants`),
+        grantIds: body.permissions.map(() => randomUUID()), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.delete('/workspace/members/:userId/permission-grants/:grantId', requireCsrf, (req, res) => {
+    const body = req.body;
+    if (!hasOnlyKeys(body, new Set(['reason'])) || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'A revocation reason is required.' } });
+    }
+    try {
+      const result = crmStore.revokeWorkspacePermissionGrant({
+        actor: req.auth, userId: req.params.userId, grantId: req.params.grantId,
+        reason: body.reason.trim(),
+        idempotency: idempotencyMeta(req, `/workspace/members/${req.params.userId}/permission-grants/${req.params.grantId}`),
+        auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
   router.get('/leads', (req, res) => {
     const status = req.query.status;
     const allowedStatuses = new Set(['new','qualifying','qualified','nurture','disqualified','converted']);
