@@ -541,17 +541,112 @@ The request object is closed (`additionalProperties: false`): `client.name` requ
 - Sort keys are allowlisted and stable with ID tie-breaker.
 - No raw SQL fragments or caller-controlled column names.
 
-### 8.6 Client grant API contract
 
-`POST /clients/{clientId}/access-grants` request (closed object): `userId` required UUID of an active workspace member; `scopes` required non-empty unique array of the scope keys listed in Section 7.2; `expiresAt` optional nullable UTC ISO 8601 timestamp in the future; `reason` required string 1–1,000. `workspaceId`, `grantedByUserId`, `status`, and timestamps are server-derived and rejected if supplied. Response returns grant ID, subject user, client ID, scopes, status, expiry, and audit event ID. Only `agency_owner` may call this endpoint.
+### 8.6 Client access and workspace permission grant contracts
 
-`DELETE /clients/{clientId}/access-grants/{grantId}` request: closed object containing `reason` required string 1–1,000. Response returns the persisted revoked grant state and audit event ID. A grant belonging to another client/workspace returns 404. Repeating a revoke is idempotent and does not create duplicate audit events.
+**Client access grant creation — POST /clients/{clientId}/access-grants**
+
+Closed request object:
+- userId: required UUID; active member of the same workspace; cannot equal actor.
+- scopes: required array, 1–9 unique values from the exact client-scope allowlist in Section 7.2; no wildcard and no workspace permissions.
+- startsAt: optional nullable UTC timestamp; if present must be >= transaction time.
+- expiresAt: optional nullable UTC timestamp; if present must be later than startsAt (or transaction time).
+- reason: required string, 1–1,000 characters.
+- Reject unknown properties and all server-derived fields (workspaceId, grantedByUserId, status, IDs, audit fields, timestamps).
+
+Authorization: authenticated agency_owner only; CSRF + Idempotency-Key required. Server derives workspace and grantor. All scopes are validated before inserts. One row is inserted per scope within one transaction. A conflict on any row rolls back every row and audit write.
+
+Response: data.grants is an array of objects, one per scope: { id, clientId, userId, scope, status, startsAt, expiresAt }; data.auditEventId identifies the single operation-level audit event. It MUST NOT return a singular grantId for a multi-scope operation. Expected errors: 400 invalid/duplicate/unknown scope; 401 unauthenticated; 403 non-owner/self-grant; 404 client or user outside workspace; 409 active grant conflict or idempotency conflict; 422 invalid time range.
+
+**Client access grant revocation — DELETE /clients/{clientId}/access-grants/{grantId}**
+
+Closed body: { "reason": string(1..1000) }. Owner only. The route verifies grant/client/workspace tuple, sets status='revoked', revoked_at, revoked_by_user_id, and reason; it does not delete. Response returns the revoked grant and audit event ID. Repeated request with same idempotency key replays; a new-key repeated revoke returns persisted revoked state without another audit event. A grant belonging to another client/workspace returns 404. Errors: 400, 401, 403, 404, 409, 500.
+
+**Workspace permission grant — POST /workspace/members/{userId}/permission-grants**
+
+Closed body: { "permissions": ["lead.convert"], "expiresAt": null, "reason": "..." }. permissions is a non-empty unique array drawn only from lead.convert and lead.read.all; expiresAt is optional nullable UTC timestamp; reason is required 1–1,000 characters. Target must be an active Sales or Operator member in the same workspace. No self-grant. Only Owner may grant. Atomic one-row-per-permission behavior and response shape match client grants: data.grants[] plus one audit event ID. Errors: 400 invalid permission; 401; 403; 404; 409; 422.
+
+**Workspace permission revocation — DELETE /workspace/members/{userId}/permission-grants/{grantId}**
+
+Closed body: { "reason": string(1..1000) }. Owner only. Soft-revokes exactly one matching permission grant, with actor/time/reason and audit event. Next request must deny the permission. Repeated revoke is idempotent. Errors: 400, 401, 403, 404, 409, 500.
 
 ### 8.7 Activity API contract and parent integrity
 
-`POST /activities` accepts a closed object with exactly one `parent` discriminator: `{ "type": "lead", "id": "..." }`, `{ "type": "client", "id": "..." }`, or `{ "type": "opportunity", "id": "..." }`; exactly one is allowed. It also requires `type` from (`note`, `call`, `meeting`, `email_record`, `follow_up`), `summary` string 1–4,000, and optional nullable UTC `dueAt`. The server derives workspace, creator, and parent foreign-key column. The parent must exist in the same workspace and be authorized for `activity.create` before insert.
+Activities may be attached to exactly one parent: Lead, Client, Contact, or Opportunity. This is a v0.3 design extension; it supersedes the earlier three-parent draft definition.
 
-Database invariant: `CHECK ((lead_id IS NOT NULL) + (client_id IS NOT NULL) + (opportunity_id IS NOT NULL) = 1)`, with composite `(workspace_id, parent_id)` foreign keys for each nullable parent. This enforces exactly one parent even if application validation is bypassed. The parent reference is immutable in v1; moving an activity requires creating a new activity and separately auditing/archive-marking the old one. `PATCH /activities/{activityId}` may change only `type`, `summary`, and `dueAt`; completion uses the dedicated endpoint and records `completed_at` and `completed_by_user_id`. Reads and writes always re-authorize the sole parent at request time.
+**Create — POST /activities**
+
+Closed body:
+- parent: required discriminated object: {type:"lead"|"client"|"contact"|"opportunity", id: UUID}.
+- type: required enum note | call | meeting | email_record | follow_up.
+- summary: required string 1–4,000 characters.
+- dueAt: optional nullable UTC timestamp.
+- reason: optional nullable string max 1,000 for sensitive/manual correction context.
+- Unknown fields and caller-supplied workspace, actor, creator, completion, audit, or parent-FK columns are rejected.
+
+The server derives workspace, creator, and exactly one FK column. Parent must exist in the same workspace and be authorized for activity.create. For a Contact parent, the contact must have at least one current client_contacts relationship and the actor must have activity scope for that client; otherwise return 404. Create, audit event, and idempotency record commit atomically. Response returns {id, parent, type, summary, dueAt, completedAt:null, createdBy, createdAt, version}.
+
+**Update — PATCH /activities/{activityId}**
+
+Closed body allows only optional type, summary, and dueAt; at least one must be present. type is the same enum; summary 1–4,000; dueAt nullable UTC timestamp. Parent, workspace, creator, completion fields, and audit fields are immutable. Requires If-Match version; stale version returns 409. Actor must have activity.update_own and be creator, or Owner. Response returns updated resource/version and audit ID.
+
+**Complete — POST /activities/{activityId}/complete**
+
+Closed body: { "completed": true } (required literal true) and optional reason max 1,000. Completion is a one-way v1 action; duplicate completion returns existing completed state without a second audit event. Server derives completed_at and completed_by_user_id. Parent scope is re-authorized at request time. Errors include 400 invalid body, 401, 403, 404, 409 stale/already transitioned state, and 422 invalid state.
+
+**Read/list:** GET operations re-authorize the parent on every request. Contact activities are visible only while a current authorized client relationship exists. Parent is immutable; moving an activity means create a new activity and close/archive the old one through a separately audited workflow.
+
+Database invariant:
+
+~~~sql
+CHECK (
+  (lead_id IS NOT NULL) +
+  (client_id IS NOT NULL) +
+  (contact_id IS NOT NULL) +
+  (opportunity_id IS NOT NULL) = 1
+)
+~~~
+
+Each parent FK is composite with workspace_id. Contact-parent insertion additionally verifies a current same-workspace client relationship in the write transaction. Parent changes are rejected at both API and repository layer.
+
+### 8.8 Mutation endpoint contract catalogue
+
+This catalogue is normative with Sections 8.1–8.7. Every endpoint below requires a verified session, HTTPS except loopback-only local development, CSRF validation for cookie sessions, a 16–128 printable-ASCII Idempotency-Key, closed JSON schema (additionalProperties:false), workspace/record authorization, and an atomic audit write. All actor/workspace/role/status/audit/timestamp/version fields are server-derived unless explicitly stated. UUIDs are canonical UUID strings. Strings are trimmed before length checks; whitespace-only values are invalid. All timestamps are UTC ISO 8601. All update endpoints require If-Match/version and return 409 on stale versions.
+
+| Method + path | Request schema (required; optional/nullability) | Authorization and server-derived fields | Success response | Endpoint-specific errors / audit |
+|---|---|---|---|---|
+| POST /leads | companyName string 1–200; source enum website/referral/social/event/outbound/other; optional nullable needSummary max 4000; optional primaryContact with firstName 1–100, optional lastName 1–100, optional nullable email max 254, optional nullable phone max 50, optional nullable jobTitle max 120 | Owner/Sales/Operator active member; actor becomes owner_user_id and created_by; caller cannot set owner/workspace/actor | data.lead + requestId | 400 validation; 401; 403; 409 duplicate; audit lead.created |
+| PATCH /leads/{leadId} | At least one of companyName 1–200, source enum, nullable needSummary max 4000, nullable nextFollowUpAt UTC, qualificationOutcome enum; no status/owner fields | Owner or assigned Sales/Operator with lead visibility; server derives updater/version | Updated lead + version | 400; 401; 403/404; 409 stale; audit lead.updated |
+| PATCH /leads/{leadId}/assignment | assigneeUserId UUID required; reason 1–1000 required | Owner only; target active same-workspace member; server derives assigning actor | Lead assignment + audit ID | 400; 401; 403; 404; 409; audit lead.assigned |
+| POST /leads/{leadId}/transitions | toStatus enum from lifecycle; reason 1–1000 required; optional nullable nextReviewAt UTC for nurture; optional nullable disqualificationCode enum when disqualified | Owner or assigned Sales/Operator; transition matrix enforced server-side; converted status cannot be set here | Updated lead + transition ID | 400; 401; 403/404; 409 invalid current state; 422 missing qualification/nurture/disqualification data; audit lead.status_changed |
+| POST /leads/{leadId}/convert | Closed schema in Section 8.4: client name 1–200, optional nullable URL max 2048, optional nullable verified duplicate candidate UUID, required createInitialOpportunity boolean, conditional opportunity object, reason 1–1000 | Owner intrinsically; Sales/Operator require active lead.convert AND visibility via assignment or lead.read.all; rechecked inside transaction. Client roles denied | Lead, client, optional opportunity, conversion/audit IDs | 400; 401; 403; 404; 409 already converted/duplicate/idempotency; 422 not qualified or unresolved match; audit lead.converted + client/opportunity events |
+| POST /clients | name 1–200; optional nullable website URL max 2048; optional nullable registrationIdentifier max 100 | Owner or explicitly delegated Operator/Sales client-create permission; creator/workspace derived | Client + version | 400; 401; 403; 409 duplicate candidate; audit client.created |
+| PATCH /clients/{clientId} | At least one of name 1–200, nullable website URL, nullable registrationIdentifier max 100, status enum active/archived; no workspace/owner fields | Owner or client grant client.update_profile; If-Match required | Client + version | 400; 401; 403/404; 409 stale; audit client.updated / client.archived |
+| POST /contacts | firstName 1–100; optional lastName 1–100; optional nullable email max 254; optional nullable phone max 50; optional nullable jobTitle max 120 | Owner, or authorized Sales/Operator within workspace; client roles cannot create unattached workspace contacts; workspace/normalized fields derived | Contact + version | 400; 401; 403; 409 normalized email duplicate; audit contact.created |
+| PATCH /contacts/{contactId} | At least one of firstName 1–100, lastName 1–100, nullable email max 254, nullable phone max 50, nullable jobTitle max 120 | Owner or actor with authorized contact scope through at least one current client relationship; If-Match required | Contact + version | 400; 401; 403/404; 409 stale/email duplicate; audit contact.updated |
+| POST /clients/{clientId}/contacts | contactId UUID required; relationshipTitle optional nullable max 120; isPrimary optional boolean default false; isBillingContact optional boolean default false; validFrom optional nullable UTC (must not be future) | Owner or contact.link grant; contact/client same workspace; server derives relationship ID/actor | Relationship + version | 400; 401; 403/404; 409 active pair/primary/temporal overlap; audit client.contact_linked |
+| DELETE /clients/{clientId}/contacts/{contactId} | reason 1–1000 required; If-Match required | Owner or contact.link grant; closes current relationship, does not delete contact | Closed relationship + audit ID | 400; 401; 403/404; 409 stale/not-current; audit client.contact_unlinked |
+| POST /opportunities | leadId UUID XOR clientId UUID; name 1–200; stage enum initial qualification/discovery; optional nullable amountMinor non-negative integer; optional nullable currency ISO 4217 required if amountMinor set; optional nullable expectedCloseDate YYYY-MM-DD | Owner or authorized Sales/Operator; referenced parent visible and same workspace; creator/owner derived | Opportunity + initial stage history | 400; 401; 403/404; 409 duplicate/state; 422 invalid amount/currency; audit opportunity.created |
+| PATCH /opportunities/{opportunityId} | At least one of name 1–200, nullable non-negative amountMinor, nullable currency ISO 4217, nullable expectedCloseDate, nullable closedReason 1–1000; stage cannot be patched | Owner or assigned Sales/Operator with opportunity scope; If-Match required | Opportunity + version | 400; 401; 403/404; 409 stale; audit opportunity.updated |
+| POST /opportunities/{opportunityId}/transitions | toStage enum from Section 4.3; reason 1–1000; optional nullable approvalReference max 200 | Owner may finalize/reopen terminal states; Sales/Operator may propose non-terminal transitions only; all checks in transaction | Opportunity + stage-history ID | 400; 401; 403; 404; 409 invalid from-stage; 422 missing reason/approval; audit opportunity.stage_changed |
+| POST /activities | Exact schema in Section 8.7; one discriminated parent; type enum; summary 1–4000; optional nullable dueAt | Authorized parent scope; creator/workspace derived | Activity + version | 400; 401; 403/404; 409 parent relationship changed; audit activity.created |
+| PATCH /activities/{activityId} | Optional type, summary 1–4000, nullable dueAt; at least one; parent immutable | Creator with activity.update_own or Owner; If-Match required | Activity + version | 400; 401; 403/404; 409 stale; audit activity.updated |
+| POST /activities/{activityId}/complete | completed literal true; optional nullable reason max 1000 | Authorized parent scope; actor/time derived | Completed Activity + audit ID | 400; 401; 403/404; 409 already completed; audit activity.completed |
+| POST /clients/{clientId}/access-grants | userId UUID; scopes unique array 1–9; optional nullable startsAt/expiresAt; reason 1–1000 | Owner only; target active member; no self-grant; one row/scope in one transaction | grants[] + one auditEventId | 400; 401; 403; 404; 409 any active duplicate rolls back all; 422 invalid date; audit client_access.granted |
+| DELETE /clients/{clientId}/access-grants/{grantId} | reason 1–1000 | Owner only; soft revoke exactly one grant | Revoked grant + audit ID | 400; 401; 403; 404; 409; audit client_access.revoked once |
+| POST /workspace/members/{userId}/permission-grants | permissions unique array from lead.convert/lead.read.all; optional nullable expiresAt; reason 1–1000 | Owner only; target active Sales/Operator; no self-grant; one row/permission atomically | grants[] + one auditEventId | 400; 401; 403; 404; 409; audit workspace_permission.granted |
+| DELETE /workspace/members/{userId}/permission-grants/{grantId} | reason 1–1000 | Owner only; soft revoke one matching grant | Revoked grant + audit ID | 400; 401; 403; 404; 409; audit workspace_permission.revoked |
+
+For every operation, the common error envelope in Section 8.1 applies. The table's endpoint-specific codes are additional refinements, not a replacement. Responses never echo secrets or caller-supplied actor/workspace claims. List and GET operations use cursor pagination (max 100, default 25) and apply the same authorization predicates as mutations.
+
+### 8.9 Atomicity, optimistic concurrency, and state transitions
+
+- Domain mutation, all dependent relationship rows, stage history, audit event(s), and idempotency response are committed in one SQLite transaction. No network call or event publication occurs inside the transaction.
+- A multi-scope grant is all-or-nothing. A conversion is all-or-nothing. A Contact link/unlink and its audit are all-or-nothing. A stage transition and stage-history row are all-or-nothing.
+- All updates use optimistic version checks plus a short BEGIN IMMEDIATE write transaction. A zero-row versioned update is 409 CONCURRENT_MODIFICATION; do not silently overwrite.
+- The idempotency record is reserved and finalized in the same transaction as the mutation. Same actor/workspace/method/normalized route/key and same canonical body hash replays the stored response. Same key with a different body or route is 409. Concurrent requests with same key serialize; exactly one mutation commits.
+- A request that fails validation or authorization creates no domain mutation. Security-denial audit events may be written in a separate minimal transaction without leaking target existence; they do not reserve a successful idempotency result.
+- Outbox events, if introduced later, are inserted transactionally and delivered only after commit. No current runtime event is assumed.
 
 ### 8.8 Common write semantics
 
