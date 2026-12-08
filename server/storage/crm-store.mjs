@@ -702,6 +702,105 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    listAuditEvents({ actor, entityType, entityId, limit = 100 }) {
+      if (!['agency_owner','sales','agency_operator'].includes(actor.role)) {
+        throw crmError(403, 'AUDIT_ACCESS_FORBIDDEN', 'This membership cannot inspect workspace audit events.');
+      }
+      const clauses = ['workspace_id = ?'];
+      const values = [actor.workspaceId];
+      if (actor.role !== 'agency_owner') {
+        clauses.push('actor_user_id = ?');
+        values.push(actor.actorId);
+      }
+      if (entityType) { clauses.push('entity_type = ?'); values.push(entityType); }
+      if (entityId) { clauses.push('entity_id = ?'); values.push(entityId); }
+      values.push(Math.min(Math.max(Number(limit) || 100, 1), 100));
+      return queryAll(getDatabase(), `
+        SELECT id,actor_user_id,actor_type,action,entity_type,entity_id,
+          before_json,after_json,reason,correlation_id,occurred_at
+        FROM audit_events
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY occurred_at DESC,id DESC LIMIT ?
+      `, values).map((row) => ({
+        id: row.id, actorUserId: row.actor_user_id, actorType: row.actor_type,
+        action: row.action, entityType: row.entity_type, entityId: row.entity_id,
+        before: actor.role === 'agency_owner' && row.before_json ? JSON.parse(row.before_json) : null,
+        after: actor.role === 'agency_owner' && row.after_json ? JSON.parse(row.after_json) : null,
+        reason: row.reason, correlationId: row.correlation_id, occurredAt: row.occurred_at,
+      }));
+    },
+
+    createOpportunity({ actor, payload, idempotency, ids }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (!['agency_owner','sales','agency_operator'].includes(actor.role)) {
+          throw crmError(403, 'OPPORTUNITY_CREATE_FORBIDDEN', 'This membership cannot create opportunities.');
+        }
+        const hasLead = typeof payload.leadId === 'string';
+        const hasClient = typeof payload.clientId === 'string';
+        if (hasLead === hasClient) throw crmError(400, 'INVALID_OPPORTUNITY_PARENT', 'Exactly one Lead or Client parent is required.');
+        if (!['qualification','discovery'].includes(payload.stageKey)) {
+          throw crmError(400, 'INVALID_INITIAL_STAGE', 'An opportunity must start in qualification or discovery.');
+        }
+        if ((payload.amountMinor === null) !== (payload.currency === null)) {
+          throw crmError(422, 'INVALID_AMOUNT_CURRENCY', 'Amount and currency must be supplied or cleared together.');
+        }
+        let lead = null;
+        let client = null;
+        if (hasLead) {
+          lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, payload.leadId]);
+          const leadReadAll = actor.role === 'agency_owner' || Boolean(queryOne(database, `
+            SELECT 1 FROM workspace_permission_grants
+            WHERE workspace_id = ? AND subject_user_id = ? AND permission_key = 'lead.read.all'
+              AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)
+          `, [actor.workspaceId, actor.actorId, idempotency.now]));
+          if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !leadReadAll)) {
+            throw crmError(404, 'LEAD_NOT_FOUND', 'The Lead was not found.');
+          }
+          if (lead.status !== 'qualified') {
+            throw crmError(422, 'LEAD_NOT_QUALIFIED', 'An opportunity can be created only from a qualified Lead.');
+          }
+        } else {
+          client = queryOne(database, `
+            SELECT * FROM clients WHERE workspace_id = ? AND id = ? AND status = 'active'
+          `, [actor.workspaceId, payload.clientId]);
+          if (!client) throw crmError(404, 'CLIENT_NOT_FOUND', 'The Client was not found.');
+          if (actor.role !== 'agency_owner') {
+            throw crmError(403, 'CLIENT_OPPORTUNITY_CREATE_OWNER_ONLY', 'Only the Agency Owner may create an opportunity directly for an existing Client.');
+          }
+        }
+
+        database.run(`
+          INSERT INTO opportunities (
+            id,workspace_id,lead_id,client_id,name,stage_key,amount_minor,currency,
+            expected_close_date,owner_user_id,created_by_user_id,created_at,updated_at,version
+          ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1)
+        `, [
+          ids.opportunityId, actor.workspaceId, payload.leadId ?? null, payload.clientId ?? null,
+          payload.name.trim(), payload.stageKey, payload.amountMinor, payload.currency,
+          payload.expectedCloseDate, actor.actorId, actor.actorId, idempotency.now, idempotency.now,
+        ]);
+        database.run(`
+          INSERT INTO opportunity_stage_history (
+            id,workspace_id,opportunity_id,from_stage,to_stage,actor_user_id,reason,occurred_at
+          ) VALUES (?,?,?,NULL,?,?,?,?)
+        `, [ids.historyId, actor.workspaceId, ids.opportunityId, payload.stageKey, actor.actorId, payload.reason.trim(), idempotency.now]);
+        const created = queryOne(database, 'SELECT * FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, ids.opportunityId]);
+        const mapped = {
+          id: created.id, leadId: created.lead_id, clientId: created.client_id,
+          name: created.name, stageKey: created.stage_key, amountMinor: created.amount_minor,
+          currency: created.currency, expectedCloseDate: created.expected_close_date,
+          ownerUserId: created.owner_user_id, createdAt: created.created_at,
+          updatedAt: created.updated_at, version: created.version,
+        };
+        insertAudit(database, {
+          id: ids.auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'opportunity.created', entityType: 'opportunity', entityId: ids.opportunityId,
+          after: mapped, reason: payload.reason, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { opportunity: mapped } } };
+      });
+    },
+
     listOpportunities({ actor, clientId, stageKey, limit = 100 }) {
       const clauses = ['o.workspace_id = ?'];
       const values = [actor.workspaceId];
