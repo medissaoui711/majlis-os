@@ -417,6 +417,4 @@ The message and task structures in Section 7 are **operating contracts**: they d
 
 The following remain future work until implemented and tested: server-side approval authorization/enforcement, CRM, client/project/campaign/task management, shared knowledge, independent agent runtimes, agent-to-agent orchestration, secure credential vault, verified provider integrations, external campaign execution, analytics/reporting, and production operations controls.
 
-The following remain future work until implemented and tested: CRM, client/project/campaign/task management, shared knowledge, independent agent runtimes, agent-to-agent orchestration, secure credential vault, verified provider integrations, external campaign execution, analytics/reporting, and production operations controls.
-
 This document is an operating specification, not evidence that those capabilities exist.
