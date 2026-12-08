@@ -44,6 +44,16 @@ try {
   server = started.child;
   const expectedHealth = { ok: true, app: 'majlis-os', team: { marketing: 8 }, storage: 'sqlite-local' };
   assert.deepEqual(await started.health.json(), expectedHealth);
+  
+  const unauthenticatedMe = await fetch(`${base}/api/auth/me`);
+  assert.equal(unauthenticatedMe.status, 401, 'authentication identity endpoint rejects missing sessions');
+
+  const unconfiguredLogin = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: base },
+    body: JSON.stringify({ email: 'owner@example.test', password: 'not-a-real-password' }),
+  });
+  assert.equal(unconfiguredLogin.status, 503, 'authentication fails closed when the external security anchor is not configured');
 
   const teams = await (await fetch(`${base}/api/councils`)).json();
   assert.deepEqual(Object.keys(teams), ['marketing']);
