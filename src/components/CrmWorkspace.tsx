@@ -77,6 +77,7 @@ type Contact = { id: string; firstName: string; lastName: string; email: string 
 function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; locale: 'en' | 'ar'; role: string }) {
   const [clients, setClients] = useState<Client[]>([]);
   const [selected, setSelected] = useState<{ id: string; name: string; contacts: Contact[] } | null>(null);
+  const [selectedContactId, setSelectedContactId] = useState('');
   const [name, setName] = useState('');
   const [website, setWebsite] = useState('');
   const [contactId, setContactId] = useState('');
@@ -113,6 +114,7 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
       const data = await response.json();
       if (!response.ok) throw new Error(errorMessage(data, 'Unable to load client details.'));
       setSelected(data.data.client);
+      setSelectedContactId('');
       if (owner) {
         const grantResponse = await fetch(`/api/crm/clients/${client.id}/access-grants`, { credentials: 'same-origin', cache: 'no-store' });
         const grantData = await grantResponse.json();
@@ -215,9 +217,12 @@ function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; local
     {selected && <div className="crm-client-detail">
       <h3>{selected.name}</h3>
       <p>{ar ? 'جهات الاتصال المرتبطة' : 'Linked contacts'}</p>
-      {selected.contacts.map((contact) => <div className="crm-contact-row" key={contact.id}>
-        <span><strong>{contact.firstName} {contact.lastName}</strong><small>{contact.email || contact.phone || ''}</small></span>
-        {contact.isPrimary && <span className="protected-pill">{ar ? 'رئيسي' : 'Primary'}</span>}
+      {selected.contacts.map((contact) => <div key={contact.id}>
+        <div className="crm-contact-row">
+          <span><strong>{contact.firstName} {contact.lastName}</strong><small>{contact.email || contact.phone || ''}</small></span>
+          <span className="crm-contact-actions">{contact.isPrimary && <span className="protected-pill">{ar ? 'رئيسي' : 'Primary'}</span>}<button className="button outline" type="button" onClick={() => setSelectedContactId(selectedContactId === contact.id ? '' : contact.id)}>{ar ? 'الأنشطة' : 'Activities'}</button></span>
+        </div>
+        {selectedContactId === contact.id && <ActivityPanel parent={{ type: 'contact', id: contact.id, clientId: selected.id }} csrfToken={csrfToken} locale={locale} />}
       </div>)}
       {selected.contacts.length === 0 && <small>{ar ? 'لا توجد جهات اتصال مرتبطة.' : 'No linked contacts.'}</small>}
       {owner && <div className="crm-client-detail">
