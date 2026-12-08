@@ -1309,24 +1309,23 @@ export function createCrmStore(getDatabase, persist) {
         if (!activityId) return false;
         const activity = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
         if (!activity || (activity.contact_id && !hasCurrentClientContact(database, actor.workspaceId, activity.context_client_id, activity.contact_id))) return false;
-        if (actor.role === 'agency_owner') return true;
-        const nowVisible = activity.lead_id
-          ? Boolean(queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId
-            || queryOne(database, `SELECT 1 FROM workspace_permission_grants WHERE workspace_id = ? AND subject_user_id = ? AND permission_key = 'lead.read.all' AND status = 'active' AND (expires_at IS NULL OR expires_at > ?)`, [actor.workspaceId, actor.actorId, now]))
-          : activity.opportunity_id
-            ? Boolean(queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId)
-            : activity.client_id
-              ? hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['client.read','activity.read'], now)
-              : hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['client.read','activity.read'], now);
-        if (!nowVisible) return false;
-        if (route === '/activities') return activity.created_by_user_id === actor.actorId || nowVisible;
+        const owner = actor.role === 'agency_owner';
+        if (route === '/activities') {
+          if (activity.created_by_user_id !== actor.actorId) return false;
+          if (owner) return true;
+          if (activity.lead_id) return queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId;
+          if (activity.opportunity_id) return queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId;
+          if (activity.client_id) return hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['activity.create'], now);
+          if (activity.contact_id) return hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.create'], now);
+          return false;
+        }
+        if (owner) return true;
         if (activity.created_by_user_id !== actor.actorId) return false;
-        return Boolean(
-          (activity.lead_id && queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId)
-          || (activity.opportunity_id && queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId)
-          || (activity.client_id && hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['activity.update_own'], now))
-          || (activity.contact_id && hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], now))
-        );
+        if (activity.lead_id) return queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.lead_id])?.owner_user_id === actor.actorId;
+        if (activity.opportunity_id) return queryOne(database, 'SELECT owner_user_id FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activity.opportunity_id])?.owner_user_id === actor.actorId;
+        if (activity.client_id) return hasClientGrant(database, actor.workspaceId, activity.client_id, actor.actorId, ['activity.update_own'], now);
+        if (activity.contact_id) return hasClientGrant(database, actor.workspaceId, activity.context_client_id, actor.actorId, ['activity.update_own'], now);
+        return false;
       }
       return false;
     },
