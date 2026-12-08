@@ -84,6 +84,7 @@ describe('CRM opportunity pipeline', () => {
       },
     });
     expect(converted.body.data.opportunity.stageKey).toBe('discovery');
+    expect(store.getOpportunity({ actor: owner, opportunityId: 'opportunity-1' }).stageKey).toBe('discovery');
 
     const updated = store.updateOpportunity({
       actor: owner, opportunityId: 'opportunity-1', expectedVersion: 1,
