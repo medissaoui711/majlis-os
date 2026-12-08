@@ -1271,7 +1271,7 @@ export function createCrmStore(getDatabase, persist) {
     authorizeIdempotencyReplay({ actor, route, response, now }) {
       const database = getDatabase();
       const leadIdFromRoute = route.startsWith('/leads/') ? route.split('/')[2] : null;
-      if (route === '/leads' || leadMatch) {
+      if (route === '/leads' || leadIdFromRoute) {
         const leadId = response?.data?.lead?.id || leadIdFromRoute;
         if (!leadId) return false;
         const lead = queryOne(database, 'SELECT owner_user_id FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
