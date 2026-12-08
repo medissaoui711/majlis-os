@@ -168,4 +168,60 @@ describe('CRM lead repository', () => {
     expect(rows('SELECT id FROM leads')).toHaveLength(1);
     expect(rows('SELECT id FROM contacts')).toHaveLength(1);
   });
+
+  it('converts a qualified lead atomically with client, contact relationship, opportunity, audit and outbox', () => {
+    store.createLead({
+      actor: salesActor,
+      payload: { companyName: 'Convert Studio', source: 'referral', primaryContact: { firstName: 'Amina', email: 'convert@example.test' } },
+      idempotency: meta('lead-create-00000007', '/leads'),
+      ids: { leadId: 'lead-convert-1', contactId: 'contact-convert-1', leadContactId: 'link-convert-1', auditId: 'audit-convert-1' },
+    });
+    store.transitionLead({
+      actor: salesActor, leadId: 'lead-convert-1', expectedVersion: 1, toStatus: 'qualifying',
+      reason: 'Qualification started.',
+      idempotency: meta('lead-transition-0000004', '/leads/lead-convert-1/transitions', '2'.repeat(64)), auditId: 'audit-convert-2',
+    });
+    store.transitionLead({
+      actor: salesActor, leadId: 'lead-convert-1', expectedVersion: 2, toStatus: 'qualified',
+      reason: 'Contactable decision maker and need confirmed.',
+      qualificationOutcome: 'Qualified marketing requirement.',
+      idempotency: meta('lead-transition-0000005', '/leads/lead-convert-1/transitions', '3'.repeat(64)), auditId: 'audit-convert-3',
+    });
+    expect(() => store.convertLead({
+      actor: salesActor, leadId: 'lead-convert-1',
+      payload: { client: { name: 'Convert Studio' }, createInitialOpportunity: false, reason: 'Qualified.' },
+      idempotency: meta('lead-convert-0000001', '/leads/lead-convert-1/convert', '4'.repeat(64)),
+      ids: { clientId: 'client-blocked', opportunityId: 'opp-blocked', stageHistoryId: 'history-blocked', auditLeadAuditId: 'audit-blocked-1', auditClientAuditId: 'audit-blocked-2', auditOpportunityAuditId: 'audit-blocked-3', outboxId: 'outbox-blocked' },
+    })).toThrow(/lead.convert permission/);
+
+    const converted = store.convertLead({
+      actor: { ...salesActor, permissions: ['lead.convert'] },
+      leadId: 'lead-convert-1',
+      payload: {
+        client: { name: 'Convert Studio' }, websiteHost: 'convert.example.test',
+        matchExistingClientId: null, createInitialOpportunity: true,
+        opportunity: { name: 'Initial engagement', amountMinor: null, currency: null, expectedCloseDate: null },
+        reason: 'Lead qualified and accepted for discovery.',
+      },
+      idempotency: meta('lead-convert-0000002', '/leads/lead-convert-1/convert', '5'.repeat(64)),
+      ids: {
+        clientId: 'client-convert-1', opportunityId: 'opportunity-convert-1',
+        stageHistoryId: 'history-convert-1', auditLeadAuditId: 'audit-convert-4',
+        auditClientAuditId: 'audit-convert-5', auditOpportunityAuditId: 'audit-convert-6',
+        outboxId: 'outbox-convert-1',
+      },
+    });
+    expect(converted.status).toBe(200);
+    expect(converted.body.data.lead.status).toBe('converted');
+    expect(converted.body.data.client.id).toBe('client-convert-1');
+    expect(converted.body.data.opportunity.stage).toBe('discovery');
+    expect(rows('SELECT client_id,contact_id,is_primary FROM client_contacts')).toEqual([
+      { client_id: 'client-convert-1', contact_id: 'contact-convert-1', is_primary: 1 },
+    ]);
+    expect(rows('SELECT event_type,aggregate_id FROM outbox_events')).toEqual([
+      { event_type: 'lead.converted', aggregate_id: 'lead-convert-1' },
+    ]);
+    expect(rows("SELECT action FROM audit_events WHERE action LIKE 'lead.%' OR action LIKE 'client.%' OR action LIKE 'opportunity.%'")).toHaveLength(3);
+  });
+
 });
