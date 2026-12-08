@@ -55,7 +55,7 @@ To provision a non-owner workspace member, stop the server and run:
 npm run member:create
 ```
 
-The command authenticates the Agency Owner locally, then creates a Sales, Agency Operator, Chief of Staff or Client Approver account. Share the initial credentials through a separate secure channel. There is no public self-registration endpoint.
+The command authenticates the Agency Owner locally, then creates a Sales, Agency Operator, Client Approver or Client Contributor account. Share the initial credentials through a separate secure channel. There is no public self-registration endpoint.
 
 ## Run the application
 
