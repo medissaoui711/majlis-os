@@ -10,7 +10,7 @@ describe('local authentication primitives', () => {
   it('validates owner email input with a single RFC-style address shape', () => {
     expect(isValidEmail('owner@example.test')).toBe(true);
     expect(isValidEmail('  owner@example.test  ')).toBe(false);
-    expect(isValidEmail('owner\\\\s@example.test')).toBe(false);
+    expect(isValidEmail('owner name@example.test')).toBe(false);
     expect(isValidEmail('owner@example')).toBe(false);
     expect(isValidEmail('x'.repeat(250) + '@example.test')).toBe(false);
   });
