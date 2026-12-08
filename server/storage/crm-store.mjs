@@ -278,7 +278,7 @@ export function createCrmStore(getDatabase, persist) {
 
     createLead({ actor, payload, idempotency, ids }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
-        const normalizedCompanyName = payload.companyName.normalize('NFKC').trim().replace(/\\s+/g, ' ').toLowerCase();
+        const normalizedCompanyName = payload.companyName.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
         const duplicateCandidates = queryAll(database, `
           SELECT id,'lead' AS type,company_name AS name,status
           FROM leads
@@ -342,7 +342,7 @@ export function createCrmStore(getDatabase, persist) {
         if (lead.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The lead has changed since it was loaded.');
         if (lead.status === 'converted') throw crmError(409, 'LEAD_ALREADY_CONVERTED', 'A converted lead cannot be edited.');
         const companyName = changes.companyName ?? lead.company_name;
-        const normalizedCompanyName = companyName.normalize('NFKC').trim().replace(/\\s+/g, ' ').toLowerCase();
+        const normalizedCompanyName = companyName.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
         const needSummary = Object.hasOwn(changes, 'needSummary') ? changes.needSummary : lead.need_summary;
         const nextFollowUpAt = Object.hasOwn(changes, 'nextFollowUpAt') ? changes.nextFollowUpAt : lead.next_follow_up_at;
         database.run(`
