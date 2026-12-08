@@ -88,6 +88,14 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
 
   useEffect(() => { void loadLeads(); }, []);
 
+  async function signOut() {
+    try {
+      await onLogout();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : (ar ? 'تعذر إنهاء الجلسة.' : 'Unable to end the session.'));
+    }
+  }
+
   async function createLead(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
@@ -127,7 +135,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
       <div className="eyebrow">{ar ? 'إدارة العملاء' : 'CUSTOMER RELATIONSHIP MANAGEMENT'}</div>
       <h1>{ar ? 'العملاء المحتملون' : 'Leads'}</h1>
       <p>{ar ? 'استقبال العملاء المحتملين ومتابعة التأهيل والتحويل.' : 'Capture prospects and manage qualification through conversion.'}</p>
-    </div><div className="crm-session"><span>{user.displayName} · {user.role.replaceAll('_',' ')}</span><button className="button outline" onClick={() => void onLogout()}>{ar ? 'تسجيل الخروج' : 'Sign out'}</button></div></div>
+    </div><div className="crm-session"><span>{user.displayName} · {user.role.replaceAll('_',' ')}</span><button className="button outline" onClick={() => void signOut()}>{ar ? 'تسجيل الخروج' : 'Sign out'}</button></div></div>
 
     <section className="panel intake-panel">
       <div className="panel-heading"><div><h2>{ar ? 'إضافة عميل محتمل' : 'Create a lead'}</h2><p>{ar ? 'يُسند السجل تلقائياً إلى المستخدم الحالي.' : 'The lead is assigned to the authenticated user automatically.'}</p></div><span className="protected-pill">{ar ? 'محمي' : 'Protected'}</span></div>
