@@ -56,6 +56,13 @@ export function LoginPanel({ locale, onLogin }: {
 }
 
 type Client = { id: string; name: string; websiteHost: string | null; status: string; activeContactCount: number };
+type LeadDetail = Lead & {
+  contacts: Contact[];
+  qualificationOutcome?: string | null;
+  disqualificationReason?: string | null;
+  nextFollowUpAt?: string | null;
+  convertedClientId?: string | null;
+};
 type Contact = { id: string; firstName: string; lastName: string; email: string | null; phone: string | null; jobTitle: string | null; isPrimary?: boolean; isBillingContact?: boolean; relationshipId?: string };
 
 function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; locale: 'en' | 'ar'; role: string }) {
@@ -359,6 +366,18 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   onLogout: () => Promise<void>;
 }) {
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [selectedLead, setSelectedLead] = useState<LeadDetail | null>(null);
+  const [transitionTo, setTransitionTo] = useState('qualifying');
+  const [transitionReason, setTransitionReason] = useState('');
+  const [qualificationOutcome, setQualificationOutcome] = useState('');
+  const [disqualificationReason, setDisqualificationReason] = useState('');
+  const [nextFollowUpAt, setNextFollowUpAt] = useState('');
+  const [clientName, setClientName] = useState('');
+  const [opportunityName, setOpportunityName] = useState('');
+  const [conversionReason, setConversionReason] = useState('');
+  const [assigneeUserId, setAssigneeUserId] = useState('');
+  const [assignmentReason, setAssignmentReason] = useState('');
+  const [duplicateResult, setDuplicateResult] = useState<unknown>(null);
   const [section, setSection] = useState<'leads' | 'clients' | 'contacts' | 'opportunities'>('leads');
   const [companyName, setCompanyName] = useState('');
   const [source, setSource] = useState('referral');
