@@ -56,7 +56,7 @@ export function LoginPanel({ locale, onLogin }: {
 }
 
 type Client = { id: string; name: string; websiteHost: string | null; status: string; activeContactCount: number };
-type Contact = { id: string; firstName: string; lastName: string; email: string | null; phone: string | null; jobTitle: string | null };
+type Contact = { id: string; firstName: string; lastName: string; email: string | null; phone: string | null; jobTitle: string | null; isPrimary?: boolean; isBillingContact?: boolean; relationshipId?: string };
 
 function ClientWorkspace({ csrfToken, locale, role }: { csrfToken: string; locale: 'en' | 'ar'; role: string }) {
   const [clients, setClients] = useState<Client[]>([]);
