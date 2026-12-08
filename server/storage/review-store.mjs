@@ -291,8 +291,10 @@ export async function createReviewStore() {
           writeAtomicFile(destination, bytes);
           writeAtomicFile(manifestPath, Buffer.from(manifest, 'utf8'));
         } catch (error) {
-          try { unlinkSync(destination); } catch (cleanupError) {
-            if (cleanupError.code !== 'ENOENT') throw cleanupError;
+          for (const createdPath of [destination, manifestPath]) {
+            try { unlinkSync(createdPath); } catch (cleanupError) {
+              if (cleanupError.code !== 'ENOENT') throw cleanupError;
+            }
           }
           throw error;
         }
