@@ -98,7 +98,11 @@ function idempotentMutation(getDatabase, persist, meta, operation) {
       if (existing.operation_state !== 'completed' || !existing.response_json) {
         throw crmError(409, 'OPERATION_IN_PROGRESS', 'An operation with this Idempotency-Key is still in progress.');
       }
-      return { status: existing.response_status, body: JSON.parse(existing.response_json), replayed: true };
+      const replayBody = JSON.parse(existing.response_json);
+      if (typeof meta.reauthorizeReplay === 'function' && !meta.reauthorizeReplay(database, replayBody)) {
+        throw crmError(404, 'RESOURCE_NOT_FOUND', 'The resource is no longer available to this actor.');
+      }
+      return { status: existing.response_status, body: replayBody, replayed: true };
     }
 
     const now = meta.now;
