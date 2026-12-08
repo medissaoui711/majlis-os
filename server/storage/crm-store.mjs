@@ -674,6 +674,130 @@ export function createCrmStore(getDatabase, persist) {
       });
     },
 
+    listOpportunities({ actor, clientId, stageKey, limit = 100 }) {
+      const clauses = ['o.workspace_id = ?'];
+      const values = [actor.workspaceId];
+      if (clientId) { clauses.push('o.client_id = ?'); values.push(clientId); }
+      if (stageKey) { clauses.push('o.stage_key = ?'); values.push(stageKey); }
+      if (actor.role !== 'agency_owner') {
+        const now = new Date().toISOString();
+        clauses.push(`(
+          o.owner_user_id = ?
+          OR EXISTS (SELECT 1 FROM client_access_grants g WHERE g.workspace_id = o.workspace_id
+            AND g.client_id = o.client_id AND g.subject_user_id = ? AND g.scope_key = 'opportunity.read'
+            AND g.status = 'active' AND (g.starts_at IS NULL OR g.starts_at <= ?)
+            AND (g.expires_at IS NULL OR g.expires_at > ?))
+        )`);
+        values.push(actor.actorId, actor.actorId, now, now);
+      }
+      values.push(Math.min(Math.max(Number(limit) || 100, 1), 100));
+      return queryAll(getDatabase(), `
+        SELECT o.*,c.name AS client_name,l.company_name AS lead_company_name
+        FROM opportunities o
+        LEFT JOIN clients c ON c.workspace_id = o.workspace_id AND c.id = o.client_id
+        LEFT JOIN leads l ON l.workspace_id = o.workspace_id AND l.id = o.lead_id
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY CASE o.stage_key WHEN 'qualification' THEN 10 WHEN 'discovery' THEN 20 WHEN 'proposal' THEN 30 WHEN 'negotiation' THEN 40 WHEN 'won' THEN 50 ELSE 60 END,
+          o.updated_at DESC,o.id DESC LIMIT ?
+      `, values).map((row) => ({
+        id: row.id, leadId: row.lead_id, clientId: row.client_id,
+        clientName: row.client_name, leadCompanyName: row.lead_company_name,
+        name: row.name, stageKey: row.stage_key, amountMinor: row.amount_minor,
+        currency: row.currency, expectedCloseDate: row.expected_close_date,
+        ownerUserId: row.owner_user_id, closedReason: row.closed_reason,
+        createdAt: row.created_at, updatedAt: row.updated_at, version: row.version,
+      }));
+    },
+
+    getOpportunity({ actor, opportunityId }) {
+      const opportunity = queryOne(getDatabase(), `
+        SELECT o.*,c.name AS client_name,l.company_name AS lead_company_name
+        FROM opportunities o
+        LEFT JOIN clients c ON c.workspace_id = o.workspace_id AND c.id = o.client_id
+        LEFT JOIN leads l ON l.workspace_id = o.workspace_id AND l.id = o.lead_id
+        WHERE o.workspace_id = ? AND o.id = ?
+      `, [actor.workspaceId, opportunityId]);
+      if (!opportunity) return null;
+      if (actor.role !== 'agency_owner' && opportunity.owner_user_id !== actor.actorId
+        && !(opportunity.client_id && hasClientGrant(getDatabase(), actor.workspaceId, opportunity.client_id, actor.actorId, ['opportunity.read'], new Date().toISOString()))) return null;
+      const history = queryAll(getDatabase(), `
+        SELECT id,from_stage,to_stage,actor_user_id,reason,occurred_at
+        FROM opportunity_stage_history WHERE workspace_id = ? AND opportunity_id = ?
+        ORDER BY occurred_at,id
+      `, [actor.workspaceId, opportunityId]).map((row) => ({
+        id: row.id, fromStage: row.from_stage, toStage: row.to_stage,
+        actorUserId: row.actor_user_id, reason: row.reason, occurredAt: row.occurred_at,
+      }));
+      return {
+        id: opportunity.id, leadId: opportunity.lead_id, clientId: opportunity.client_id,
+        clientName: opportunity.client_name, leadCompanyName: opportunity.lead_company_name,
+        name: opportunity.name, stageKey: opportunity.stage_key, amountMinor: opportunity.amount_minor,
+        currency: opportunity.currency, expectedCloseDate: opportunity.expected_close_date,
+        ownerUserId: opportunity.owner_user_id, closedReason: opportunity.closed_reason,
+        createdAt: opportunity.created_at, updatedAt: opportunity.updated_at,
+        version: opportunity.version, history,
+      };
+    },
+
+    updateOpportunity({ actor, opportunityId, expectedVersion, changes, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const opportunity = queryOne(database, 'SELECT * FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, opportunityId]);
+        if (!opportunity) throw crmError(404, 'OPPORTUNITY_NOT_FOUND', 'Opportunity was not found.');
+        if (actor.role !== 'agency_owner' && opportunity.owner_user_id !== actor.actorId) throw crmError(403, 'OPPORTUNITY_UPDATE_FORBIDDEN', 'Only the opportunity owner or Agency Owner may update it.');
+        if (opportunity.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The opportunity has changed since it was loaded.');
+        if (['won','lost'].includes(opportunity.stage_key)) throw crmError(409, 'OPPORTUNITY_CLOSED', 'A closed opportunity cannot be edited.');
+        const name = changes.name ?? opportunity.name;
+        const amountMinor = Object.hasOwn(changes, 'amountMinor') ? changes.amountMinor : opportunity.amount_minor;
+        const currency = Object.hasOwn(changes, 'currency') ? changes.currency : opportunity.currency;
+        const expectedCloseDate = Object.hasOwn(changes, 'expectedCloseDate') ? changes.expectedCloseDate : opportunity.expected_close_date;
+        if ((amountMinor === null) !== (currency === null)) throw crmError(422, 'INVALID_AMOUNT_CURRENCY', 'Amount and currency must be supplied or cleared together.');
+        database.run(`
+          UPDATE opportunities SET name = ?,amount_minor = ?,currency = ?,expected_close_date = ?,
+            updated_at = ?,version = version + 1
+          WHERE workspace_id = ? AND id = ? AND version = ?
+        `, [name, amountMinor, currency, expectedCloseDate, idempotency.now, actor.workspaceId, opportunityId, expectedVersion]);
+        const updated = queryOne(database, 'SELECT * FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, opportunityId]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'opportunity.updated', entityType: 'opportunity', entityId: opportunityId,
+          before: { name: opportunity.name, amountMinor: opportunity.amount_minor, currency: opportunity.currency, expectedCloseDate: opportunity.expected_close_date, version: opportunity.version },
+          after: { name, amountMinor, currency, expectedCloseDate, version: updated.version }, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { opportunity: {
+          id: updated.id, name: updated.name, amountMinor: updated.amount_minor, currency: updated.currency,
+          expectedCloseDate: updated.expected_close_date, version: updated.version,
+        } } } };
+      });
+    },
+
+    transitionOpportunity({ actor, opportunityId, expectedVersion, toStage, reason, idempotency, historyId, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const opportunity = queryOne(database, 'SELECT * FROM opportunities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, opportunityId]);
+        if (!opportunity) throw crmError(404, 'OPPORTUNITY_NOT_FOUND', 'Opportunity was not found.');
+        if (actor.role !== 'agency_owner' && opportunity.owner_user_id !== actor.actorId) throw crmError(403, 'OPPORTUNITY_TRANSITION_FORBIDDEN', 'Only the opportunity owner or Agency Owner may transition it.');
+        if (opportunity.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The opportunity has changed since it was loaded.');
+        if (opportunity.stage_key === toStage) throw crmError(409, 'OPPORTUNITY_STAGE_UNCHANGED', 'The opportunity is already in the requested stage.');
+        if (toStage === 'won' && actor.role !== 'agency_owner') throw crmError(403, 'OWNER_APPROVAL_REQUIRED', 'Only the Agency Owner may confirm a won commercial outcome.');
+        if (['won','lost'].includes(opportunity.stage_key) && actor.role !== 'agency_owner') throw crmError(403, 'OWNER_REOPEN_REQUIRED', 'Only the Agency Owner may reopen a closed opportunity.');
+        const closedReason = ['won','lost'].includes(toStage) ? reason.trim() : null;
+        database.run(`
+          UPDATE opportunities SET stage_key = ?,closed_reason = ?,updated_at = ?,version = version + 1
+          WHERE workspace_id = ? AND id = ? AND version = ?
+        `, [toStage, closedReason, idempotency.now, actor.workspaceId, opportunityId, expectedVersion]);
+        database.run(`
+          INSERT INTO opportunity_stage_history (id,workspace_id,opportunity_id,from_stage,to_stage,actor_user_id,reason,occurred_at)
+          VALUES (?,?,?,?,?,?,?,?)
+        `, [historyId, actor.workspaceId, opportunityId, opportunity.stage_key, toStage, actor.actorId, reason.trim(), idempotency.now]);
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'opportunity.stage_changed', entityType: 'opportunity', entityId: opportunityId,
+          before: { stageKey: opportunity.stage_key, version: opportunity.version },
+          after: { stageKey: toStage, version: opportunity.version + 1 }, reason, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { opportunityId, fromStage: opportunity.stage_key, toStage, version: opportunity.version + 1 } } };
+      });
+    },
+
     listActivities({ actor, leadId, clientId, opportunityId, contactId, contextClientId, limit = 100 }) {
       const now = new Date().toISOString();
       const clauses = ['a.workspace_id = ?'];
