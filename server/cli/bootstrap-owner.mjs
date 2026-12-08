@@ -61,7 +61,7 @@ async function main() {
 
     const email = (await ask('Owner email: ')).trim();
     const displayName = (await ask('Owner display name: ')).trim();
-    if (!email || email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || !displayName || displayName.length > 160) {
+    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !displayName || displayName.length > 160) {
       throw new Error('A valid owner email and display name are required.');
     }
 
