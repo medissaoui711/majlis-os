@@ -240,3 +240,56 @@ export function createAuthRouter({ crmStore, securityAnchor }) {
 
   return router;
 }
+
+
+export function createRequireAuth({ crmStore, securityAnchor }) {
+  return (req, res, next) => {
+    if (!isLocalRequest(req)) {
+      return res.status(403).set('Cache-Control', 'no-store').json({
+        error: { code: 'LOCAL_ACCESS_ONLY', message: 'CRM access is available only through the local loopback interface.' },
+      });
+    }
+    const token = readCookie(req, SESSION_COOKIE);
+    if (!token || token.length < 40 || token.length > 100) return sendUnauthenticated(res);
+    const session = crmStore.getSessionByTokenHash(hashOpaqueToken(token));
+    if (!session || session.revoked_at || session.user_status !== 'active'
+      || session.membership_status !== 'active' || session.workspace_status !== 'active'
+      || Date.parse(session.expires_at) <= Date.now()) return sendUnauthenticated(res);
+    try {
+      const anchor = securityAnchor.read();
+      if (anchor.workspaceId !== session.workspace_id
+        || anchor.generation !== session.security_generation
+        || session.security_generation !== session.security_generation_mirror) {
+        throw new Error('Security generation mismatch.');
+      }
+      const permissions = crmStore.listWorkspacePermissions(
+        session.workspace_id, session.user_id, new Date().toISOString(),
+      );
+      req.auth = Object.freeze({
+        actorId: session.user_id,
+        workspaceId: session.workspace_id,
+        role: session.role,
+        sessionId: session.session_id,
+        csrfTokenHash: session.csrf_token_hash,
+        permissions: Object.freeze(permissions),
+      });
+      return next();
+    } catch {
+      return res.status(503).set('Cache-Control', 'no-store').json({
+        error: { code: 'SECURITY_ANCHOR_UNAVAILABLE', message: 'Security state cannot be verified; CRM access is disabled.' },
+      });
+    }
+  };
+}
+
+export function requireCsrf(req, res, next) {
+  const cookieToken = readCookie(req, CSRF_COOKIE);
+  const headerToken = req.get('x-csrf-token');
+  if (!hasSameOrigin(req) || !cookieToken || !headerToken || cookieToken !== headerToken
+    || !req.auth?.csrfTokenHash || hashOpaqueToken(headerToken) !== req.auth.csrfTokenHash) {
+    return res.status(403).set('Cache-Control', 'no-store').json({
+      error: { code: 'CSRF_REJECTED', message: 'The request origin or CSRF token is invalid.' },
+    });
+  }
+  return next();
+}
