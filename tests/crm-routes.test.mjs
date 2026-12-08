@@ -193,4 +193,48 @@ describe('CRM HTTP API', () => {
     });
     expect(response.status).toBe(400);
   });
+  it('creates a standalone opportunity from a qualified Lead and exposes actor-scoped audit events', async () => {
+    const cookie = `majlis_session_local=${sessionToken}; majlis_csrf_local=${csrfToken}`;
+    const leadResponse = await fetch(`${base}/api/crm/leads`, {
+      method: 'POST',
+      headers: {
+        Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+        'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-opportunity-lead-create-001',
+      },
+      body: JSON.stringify({ companyName: 'Standalone API Opportunity', source: 'referral' }),
+    });
+    expect(leadResponse.status).toBe(201);
+    const lead = (await leadResponse.json()).data.lead;
+    database.run("UPDATE leads SET status = 'qualified',qualification_outcome = 'Need and budget confirmed' WHERE id = ?", [lead.id]);
+
+    const headers = {
+      Cookie: cookie, 'Content-Type': 'application/json', Origin: base,
+      'X-CSRF-Token': csrfToken, 'Idempotency-Key': 'crm-opportunity-create-0001',
+    };
+    const body = {
+      leadId: lead.id, name: 'Standalone API opportunity',
+      stage: 'discovery', reason: 'Qualified lead needs a tracked opportunity.',
+    };
+    const created = await fetch(`${base}/api/crm/opportunities`, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+    expect(created.status).toBe(201);
+    const opportunity = (await created.json()).data.opportunity;
+    expect(opportunity).toMatchObject({ leadId: lead.id, stageKey: 'discovery', version: 1 });
+
+    const replay = await fetch(`${base}/api/crm/opportunities`, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+    expect(replay.status).toBe(201);
+    expect((await replay.json()).data.opportunity.id).toBe(opportunity.id);
+
+    const audit = await fetch(`${base}/api/crm/audit-events?entityType=opportunity&entityId=${opportunity.id}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(audit.status).toBe(200);
+    const events = (await audit.json()).data.events;
+    expect(events.map((event) => event.action)).toContain('opportunity.created');
+    expect(events[0].before).toBeNull();
+  });
+
 });
