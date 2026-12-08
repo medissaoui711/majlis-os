@@ -545,6 +545,52 @@ function OpportunityWorkspace({ csrfToken, locale, role }: { csrfToken: string; 
   </section>;
 }
 
+type AuditEvent = {
+  id: string; actorUserId: string; action: string; entityType: string; entityId: string;
+  before: unknown; after: unknown; reason: string | null; occurredAt: string;
+};
+
+function AuditWorkspace({ locale }: { locale: 'en' | 'ar' }) {
+  const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const ar = locale === 'ar';
+
+  async function load() {
+    setLoading(true); setError('');
+    try {
+      const response = await fetch('/api/crm/audit-events?limit=100', { credentials: 'same-origin', cache: 'no-store' });
+      const data = await response.json();
+      if (!response.ok) throw new Error(errorMessage(data, 'Unable to load audit events.'));
+      setEvents(data.data?.events || []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Unable to load audit events.');
+    } finally { setLoading(false); }
+  }
+  useEffect(() => { void load(); }, []);
+
+  return <section className="panel crm-entity-panel">
+    <div className="panel-heading">
+      <div><h2>{ar ? 'سجل التدقيق' : 'Audit log'}</h2><p>{ar ? 'سجل زمني للإجراءات التي تمت داخل مساحة الوكالة.' : 'Chronological record of actions performed in the agency workspace.'}</p></div>
+      <button className="button outline" type="button" onClick={() => void load()}>{ar ? 'تحديث' : 'Refresh'}</button>
+    </div>
+    {loading ? <div className="reviews-empty">{ar ? 'جارٍ تحميل سجل التدقيق…' : 'Loading audit log…'}</div> : events.length ? <div className="crm-entity-list">
+      {events.map((event) => <article className="crm-contact-row" key={event.id}>
+        <span>
+          <strong>{event.action} · {event.entityType}</strong>
+          <small>{event.entityId} · {new Date(event.occurredAt).toLocaleString()} · {event.actorUserId}</small>
+          {event.reason && <small>{event.reason}</small>}
+          {(event.before !== null || event.after !== null) && <details>
+            <summary>{ar ? 'تفاصيل التغيير' : 'Change details'}</summary>
+            <pre className="crm-duplicate-result">{JSON.stringify({ before: event.before, after: event.after }, null, 2)}</pre>
+          </details>}
+        </span>
+      </article>)}
+    </div> : <div className="reviews-empty">{ar ? 'لا توجد أحداث تدقيق بعد.' : 'No audit events yet.'}</div>}
+    {error && <div className="notice error-notice" role="alert">{error}</div>}
+  </section>;
+}
+
 type ActivityParent = { type: 'lead' | 'client' | 'opportunity' | 'contact'; id: string; clientId?: string };
 type Activity = { id: string; type: string; summary: string; dueAt: string | null; completedAt: string | null; version: number };
 
@@ -694,7 +740,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   const [permissionExpiresAt, setPermissionExpiresAt] = useState('');
   const [workspaceGrants, setWorkspaceGrants] = useState<{ id: string; permission: string; status: string; expiresAt: string | null; reason: string }[]>([]);
   const [workspaceMembers, setWorkspaceMembers] = useState<{ id: string; email: string; displayName: string; role: string; status: string }[]>([]);
-  const [section, setSection] = useState<'leads' | 'clients' | 'contacts' | 'opportunities'>('leads');
+  const [section, setSection] = useState<'leads' | 'clients' | 'contacts' | 'opportunities' | 'audit'>('leads');
   const [companyName, setCompanyName] = useState('');
   const [source, setSource] = useState('referral');
   const [needSummary, setNeedSummary] = useState('');
@@ -934,8 +980,8 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
   return <div className="dashboard crm-dashboard">
     <div className="welcome-row"><div>
       <div className="eyebrow">{ar ? 'إدارة العملاء' : 'CUSTOMER RELATIONSHIP MANAGEMENT'}</div>
-      <h1>{section === 'leads' ? (ar ? 'العملاء المحتملون' : 'Leads') : section === 'clients' ? (ar ? 'العملاء' : 'Clients') : section === 'contacts' ? (ar ? 'جهات الاتصال' : 'Contacts') : (ar ? 'الفرص التجارية' : 'Opportunities')}</h1>
-      <p>{section === 'leads' ? (ar ? 'استقبال العملاء المحتملين ومتابعة التأهيل والتحويل.' : 'Capture prospects and manage qualification through conversion.') : section === 'clients' ? (ar ? 'إدارة حسابات العملاء وعلاقاتهم.' : 'Manage client accounts and relationships.') : section === 'contacts' ? (ar ? 'إدارة جهات الاتصال وصلاحيات الوصول.' : 'Manage contacts and scoped access.') : (ar ? 'متابعة مراحل خط المبيعات والنتائج التجارية.' : 'Track sales pipeline stages and commercial outcomes.')}</p>
+      <h1>{section === 'leads' ? (ar ? 'العملاء المحتملون' : 'Leads') : section === 'clients' ? (ar ? 'العملاء' : 'Clients') : section === 'contacts' ? (ar ? 'جهات الاتصال' : 'Contacts') : section === 'opportunities' ? (ar ? 'الفرص التجارية' : 'Opportunities') : (ar ? 'سجل التدقيق' : 'Audit log')}</h1>
+      <p>{section === 'leads' ? (ar ? 'استقبال العملاء المحتملين ومتابعة التأهيل والتحويل.' : 'Capture prospects and manage qualification through conversion.') : section === 'clients' ? (ar ? 'إدارة حسابات العملاء وعلاقاتهم.' : 'Manage client accounts and relationships.') : section === 'contacts' ? (ar ? 'إدارة جهات الاتصال وصلاحيات الوصول.' : 'Manage contacts and scoped access.') : section === 'opportunities' ? (ar ? 'متابعة مراحل خط المبيعات والنتائج التجارية.' : 'Track sales pipeline stages and commercial outcomes.') : (ar ? 'مراجعة سجل الإجراءات والتغييرات.' : 'Review recorded actions and changes.')}</p>
     </div><div className="crm-session"><span>{user.displayName} · {user.role.replaceAll('_',' ')}</span><button className="button outline" onClick={() => void signOut()}>{ar ? 'تسجيل الخروج' : 'Sign out'}</button></div></div>
 
     <nav className="crm-section-nav" aria-label={ar ? 'أقسام CRM' : 'CRM sections'}>
@@ -943,6 +989,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
       <button className={section === 'clients' ? 'crm-section-tab active' : 'crm-section-tab'} onClick={() => setSection('clients')}>{ar ? 'العملاء' : 'Clients'}</button>
       <button className={section === 'contacts' ? 'crm-section-tab active' : 'crm-section-tab'} onClick={() => setSection('contacts')}>{ar ? 'جهات الاتصال' : 'Contacts'}</button>
       <button className={section === 'opportunities' ? 'crm-section-tab active' : 'crm-section-tab'} onClick={() => setSection('opportunities')}>{ar ? 'الفرص' : 'Opportunities'}</button>
+      {['agency_owner','sales','agency_operator'].includes(user.role) && <button className={section === 'audit' ? 'crm-section-tab active' : 'crm-section-tab'} onClick={() => setSection('audit')}>{ar ? 'سجل التدقيق' : 'Audit log'}</button>}
     </nav>
     {section === 'leads' ? <>
     <section className="panel intake-panel">
@@ -1022,6 +1069,7 @@ export function LeadWorkspace({ user, csrfToken, locale, onLogout }: {
     </section>}
     </> : section === 'clients' ? <ClientWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
       : section === 'contacts' ? <ContactWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
-      : <OpportunityWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />}
+      : section === 'opportunities' ? <OpportunityWorkspace csrfToken={csrfToken} locale={locale} role={user.role} />
+      : <AuditWorkspace locale={locale} />}
   </div>;
 }
