@@ -1,0 +1,233 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { Router } from 'express';
+import { createRequireAuth, requireCsrf } from '../security/auth.mjs';
+
+const LEAD_SOURCES = new Set(['website','referral','social','event','outbound','other']);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasOnlyKeys(value, allowed) {
+  return isPlainObject(value) && Object.keys(value).every((key) => allowed.has(key));
+}
+
+function validText(value, min, max) {
+  return typeof value === 'string' && value.trim().length >= min && value.trim().length <= max;
+}
+
+function validNullableText(value, max) {
+  return value === null || (typeof value === 'string' && value.length <= max);
+}
+
+function validUtcTimestamp(value) {
+  return value === null || (typeof value === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+    && Number.isFinite(Date.parse(value)));
+}
+
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map(canonicalize);
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalize(value[key])]));
+  }
+  return value;
+}
+
+function requestHash(body) {
+  return createHash('sha256').update(JSON.stringify(canonicalize(body))).digest('hex');
+}
+
+function idempotencyMeta(req, route) {
+  return {
+    workspaceId: req.auth.workspaceId,
+    actorId: req.auth.actorId,
+    method: req.method,
+    route,
+    key: req.get('Idempotency-Key'),
+    requestHash: requestHash(req.body || {}),
+    now: new Date().toISOString(),
+  };
+}
+
+function expectedVersion(req) {
+  const value = req.get('If-Match')?.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
+  const version = Number(value);
+  return Number.isSafeInteger(version) && version > 0 ? version : null;
+}
+
+function sendError(res, error) {
+  const status = Number.isInteger(error.status) ? error.status : 500;
+  const code = error.code || 'INTERNAL_ERROR';
+  const message = status === 500 ? 'The CRM operation could not be completed.' : error.message;
+  return res.status(status).set('Cache-Control', 'no-store').json({
+    error: { code, message, ...(error.details ? { details: error.details } : {}) },
+  });
+}
+
+function validatePrimaryContact(value) {
+  if (!hasOnlyKeys(value, new Set(['firstName','lastName','email','phone','jobTitle']))) return false;
+  if (!validText(value.firstName, 1, 100)) return false;
+  if (value.lastName !== undefined && !validNullableText(value.lastName, 100)) return false;
+  if (value.email !== undefined && value.email !== null
+    && (typeof value.email !== 'string' || value.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email))) return false;
+  if (value.phone !== undefined && !validNullableText(value.phone, 50)) return false;
+  if (value.jobTitle !== undefined && !validNullableText(value.jobTitle, 120)) return false;
+  return true;
+}
+
+function canCreateLead(role) {
+  return ['agency_owner','sales','agency_operator'].includes(role);
+}
+
+export function createCrmRouter({ crmStore, securityAnchor }) {
+  const router = Router();
+  router.use(createRequireAuth({ crmStore, securityAnchor }));
+
+  router.get('/leads', (req, res) => {
+    const status = req.query.status;
+    const allowedStatuses = new Set(['new','qualifying','qualified','nurture','disqualified','converted']);
+    if (status !== undefined && !allowedStatuses.has(String(status))) {
+      return res.status(400).json({ error: { code: 'INVALID_FILTER', message: 'The lead status filter is invalid.' } });
+    }
+    const limitValue = req.query.limit === undefined ? 25 : Number(req.query.limit);
+    if (!Number.isSafeInteger(limitValue) || limitValue < 1 || limitValue > 100) {
+      return res.status(400).json({ error: { code: 'INVALID_LIMIT', message: 'Limit must be an integer from 1 to 100.' } });
+    }
+    let cursor;
+    if (req.query.cursor !== undefined) {
+      try {
+        cursor = JSON.parse(Buffer.from(String(req.query.cursor), 'base64url').toString('utf8'));
+        if (!isPlainObject(cursor) || typeof cursor.createdAt !== 'string' || typeof cursor.id !== 'string') throw new Error('bad cursor');
+      } catch {
+        return res.status(400).json({ error: { code: 'INVALID_CURSOR', message: 'The pagination cursor is invalid.' } });
+      }
+    }
+    const leads = crmStore.listLeads({
+      workspaceId: req.auth.workspaceId,
+      actorId: req.auth.actorId,
+      role: req.auth.role,
+      permissions: req.auth.permissions,
+      status: status === undefined ? undefined : String(status),
+      limit: limitValue + 1,
+      afterCreatedAt: cursor?.createdAt,
+      afterId: cursor?.id,
+    });
+    const hasMore = leads.length > limitValue;
+    const page = hasMore ? leads.slice(0, limitValue) : leads;
+    const last = page.at(-1);
+    const nextCursor = hasMore && last
+      ? Buffer.from(JSON.stringify({ createdAt: last.createdAt, id: last.id })).toString('base64url')
+      : null;
+    return res.set('Cache-Control', 'no-store').json({ data: { leads: page, nextCursor } });
+  });
+
+  router.post('/leads', requireCsrf, (req, res) => {
+    const body = req.body;
+    const allowed = new Set(['companyName','source','needSummary','nextFollowUpAt','primaryContact']);
+    if (!canCreateLead(req.auth.role)) return res.status(403).json({ error: { code: 'FORBIDDEN', message: 'This role cannot create leads.' } });
+    if (!hasOnlyKeys(body, allowed)
+      || !validText(body.companyName, 1, 200)
+      || !LEAD_SOURCES.has(body.source)
+      || (body.needSummary !== undefined && !validNullableText(body.needSummary, 4000))
+      || (body.nextFollowUpAt !== undefined && !validUtcTimestamp(body.nextFollowUpAt))
+      || (body.primaryContact !== undefined && !validatePrimaryContact(body.primaryContact))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The lead payload is invalid or contains unsupported fields.' } });
+    }
+    try {
+      const result = crmStore.createLead({
+        actor: req.auth,
+        payload: body,
+        idempotency: idempotencyMeta(req, '/leads'),
+        ids: { leadId: randomUUID(), contactId: randomUUID(), leadContactId: randomUUID(), auditId: randomUUID() },
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.get('/leads/:leadId', (req, res) => {
+    const lead = crmStore.getLead({
+      workspaceId: req.auth.workspaceId,
+      actorId: req.auth.actorId,
+      role: req.auth.role,
+      permissions: req.auth.permissions,
+      leadId: req.params.leadId,
+    });
+    if (!lead) return res.status(404).json({ error: { code: 'LEAD_NOT_FOUND', message: 'Lead was not found.' } });
+    return res.set('Cache-Control', 'no-store').json({ data: { lead } });
+  });
+
+  router.patch('/leads/:leadId', requireCsrf, (req, res) => {
+    const body = req.body;
+    const allowed = new Set(['companyName','needSummary','nextFollowUpAt']);
+    const version = expectedVersion(req);
+    if (!version) return res.status(428).json({ error: { code: 'IF_MATCH_REQUIRED', message: 'A valid If-Match entity version is required.' } });
+    if (!hasOnlyKeys(body, allowed) || Object.keys(body).length === 0
+      || (body.companyName !== undefined && !validText(body.companyName, 1, 200))
+      || (body.needSummary !== undefined && !validNullableText(body.needSummary, 4000))
+      || (body.nextFollowUpAt !== undefined && !validUtcTimestamp(body.nextFollowUpAt))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The lead update payload is invalid.' } });
+    }
+    try {
+      const result = crmStore.updateLead({
+        actor: req.auth, leadId: req.params.leadId, expectedVersion: version,
+        changes: body, idempotency: idempotencyMeta(req, `/leads/${req.params.leadId}`), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.patch('/leads/:leadId/assignment', requireCsrf, (req, res) => {
+    const body = req.body;
+    const version = expectedVersion(req);
+    if (!version) return res.status(428).json({ error: { code: 'IF_MATCH_REQUIRED', message: 'A valid If-Match entity version is required.' } });
+    if (!hasOnlyKeys(body, new Set(['assigneeUserId','reason']))
+      || typeof body.assigneeUserId !== 'string' || !validText(body.reason, 1, 1000)) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'Assignee and reason are required.' } });
+    }
+    try {
+      const result = crmStore.assignLead({
+        actor: req.auth, leadId: req.params.leadId, assigneeUserId: body.assigneeUserId,
+        reason: body.reason.trim(), expectedVersion: version,
+        idempotency: idempotencyMeta(req, `/leads/${req.params.leadId}/assignment`), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  router.post('/leads/:leadId/transitions', requireCsrf, (req, res) => {
+    const body = req.body;
+    const allowed = new Set(['toStatus','reason','qualificationOutcome','disqualificationReason','nextFollowUpAt']);
+    const version = expectedVersion(req);
+    const statuses = new Set(['qualifying','qualified','nurture','disqualified']);
+    if (!version) return res.status(428).json({ error: { code: 'IF_MATCH_REQUIRED', message: 'A valid If-Match entity version is required.' } });
+    if (!hasOnlyKeys(body, allowed) || !statuses.has(body.toStatus)
+      || !validText(body.reason, 1, 1000)
+      || (body.qualificationOutcome !== undefined && !validText(body.qualificationOutcome, 1, 1000))
+      || (body.disqualificationReason !== undefined && !validText(body.disqualificationReason, 1, 1000))
+      || (body.nextFollowUpAt !== undefined && !validUtcTimestamp(body.nextFollowUpAt))) {
+      return res.status(400).json({ error: { code: 'INVALID_REQUEST', message: 'The lead transition payload is invalid.' } });
+    }
+    try {
+      const result = crmStore.transitionLead({
+        actor: req.auth, leadId: req.params.leadId, expectedVersion: version,
+        toStatus: body.toStatus, reason: body.reason.trim(),
+        qualificationOutcome: body.qualificationOutcome,
+        disqualificationReason: body.disqualificationReason,
+        nextFollowUpAt: body.nextFollowUpAt,
+        idempotency: idempotencyMeta(req, `/leads/${req.params.leadId}/transitions`), auditId: randomUUID(),
+      });
+      return res.status(result.status).set('Cache-Control', 'no-store').json(result.body);
+    } catch (error) {
+      return sendError(res, error);
+    }
+  });
+
+  return router;
+}
