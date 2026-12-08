@@ -56,7 +56,7 @@
   "notifications": "الإشعارات",
   "intakeStarted": "بدأ استقبال مراجعة المجلس.",
   "intakeDescription": "اشرح الطلب وحدد ما ينبغي على المجلس مراجعته.",
-  "memoryOnly": "ذاكرة الجلسة فقط",
+  "storageLabel": "تخزين محلي عبر SQLite",
   "reviewTitle": "عنوان المراجعة",
   "reviewTitlePlaceholder": "مثال: مراجعة بنية بوابة العملاء",
   "reviewDescription": "الوصف",
@@ -71,9 +71,9 @@
   "intakeCreated": "تم إنشاء طلب المراجعة.",
   "duplicateReview": "سبق استلام هذا الطلب؛ تم عرض المراجعة الموجودة.",
   "intakeFailed": "تعذر إنشاء المراجعة. حاول مرة أخرى.",
-  "reviewsLoadError": "تعذر تحميل مراجعات الجلسة.",
+  "reviewsLoadError": "تعذر تحميل المراجعات المحفوظة.",
   "recentReviews": "المراجعات الأخيرة",
-  "sessionMemoryNote": "تظل هذه السجلات متاحة ما دامت عملية الخادم قيد التشغيل فقط.",
+  "storageNote": "تُحفظ المراجعات محلياً في SQLite وتظل متاحة بعد إعادة تشغيل الخادم.",
   "intakeStatus": "قيد الاستلام",
-  "noReviews": "لا توجد مراجعات مرسلة في هذه الجلسة."
+  "noReviews": "لم تُرسل أي مراجعات بعد."
 }
