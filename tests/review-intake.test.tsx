@@ -48,7 +48,7 @@ describe('review intake UI', () => {
   });
 
   it('shows accurate SQLite persistence messaging in English and Arabic', async () => {
-    render(<AppProvider><App /></App>);
+    render(<AppProvider><App /></AppProvider>);
 
     expect(await screen.findByText('Local SQLite storage')).toBeTruthy();
     expect(screen.getByText('Reviews are stored locally in SQLite and remain available after server restarts.')).toBeTruthy();
@@ -64,7 +64,7 @@ describe('review intake UI', () => {
   });
 
   it('submits a review and renders the returned saved record', async () => {
-    render(<AppProvider><App /></App>);
+    render(<AppProvider><App /></AppProvider>);
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Review title' }), {
       target: { value: 'Review customer portal' },
