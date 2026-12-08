@@ -407,7 +407,15 @@ This specification is ready to guide implementation when:
 
 ## 16. Current implementation boundary
 
-At the current repository baseline, verified capabilities include the bilingual agency workspace, an eight-role marketing team directory, marketing request intake, local SQLite persistence, WebSocket events, and an owner approval gate for consequential action requests.
+At the current repository baseline, verified capabilities include the bilingual agency workspace, an eight-role marketing team directory, marketing request intake, local SQLite persistence, and WebSocket events. The application also provides a human review/approval interface for consequential action requests. This is a **UI-level governance checkpoint only**; it must not be represented as an authenticated or security-enforced owner approval gate.
+
+The current approval interaction records a human decision through the application flow and emits an application event. The evidence reviewed for this document does not establish that the server authenticates the approver, authorizes the approver against an Agency Owner permission, binds the decision to an immutable external-action payload, or enforces the decision at an external execution boundary. Therefore, the current implementation must not be relied upon to authorize or protect external actions.
+
+**Required future enforcement:** before any external execution is implemented, the server-side execution boundary must independently authenticate the acting human/service identity, authorize the required approval role and client scope, verify that approval is current and bound to the exact action/change-set (including target and material parameters), enforce expiry and one-time/idempotent consumption, and persist an auditable decision. A UI button, client-supplied approval flag, WebSocket event, or successful review submission alone must never authorize execution. If any check is missing or fails, the action must fail closed.
+
+The message and task structures in Section 7 are **operating contracts**: they define conceptual responsibilities, information categories, and collaboration semantics. They are not complete API schemas or validated wire contracts. Before implementing an Orchestration API, define field types, required/optional/nullability rules, validation constraints, versioning and compatibility policy, authorization context, size limits, error model, timeout/expiry semantics, retryability, idempotency behavior, and ownership/lease handoff rules in versioned machine-readable schemas with contract tests.
+
+The following remain future work until implemented and tested: server-side approval authorization/enforcement, CRM, client/project/campaign/task management, shared knowledge, independent agent runtimes, agent-to-agent orchestration, secure credential vault, verified provider integrations, external campaign execution, analytics/reporting, and production operations controls.
 
 The following remain future work until implemented and tested: CRM, client/project/campaign/task management, shared knowledge, independent agent runtimes, agent-to-agent orchestration, secure credential vault, verified provider integrations, external campaign execution, analytics/reporting, and production operations controls.
 
