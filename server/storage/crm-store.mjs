@@ -36,6 +36,94 @@ function withTransaction(getDatabase, persist, operation) {
   }
 }
 
+function crmError(status, code, message, details = undefined) {
+  const error = new Error(message);
+  error.status = status;
+  error.code = code;
+  error.details = details;
+  return error;
+}
+
+function mapLead(row) {
+  return {
+    id: row.id,
+    companyName: row.company_name,
+    source: row.source,
+    status: row.status,
+    ownerUserId: row.owner_user_id,
+    needSummary: row.need_summary,
+    nextFollowUpAt: row.next_follow_up_at,
+    qualificationOutcome: row.qualification_outcome,
+    disqualificationReason: row.disqualification_reason,
+    convertedClientId: row.converted_client_id,
+    convertedAt: row.converted_at,
+    convertedByUserId: row.converted_by_user_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    version: row.version,
+  };
+}
+
+function idempotentMutation(getDatabase, persist, meta, operation) {
+  if (typeof meta.key !== 'string' || meta.key.length < 16 || meta.key.length > 128
+    || !/^[\\x21-\\x7e]+$/.test(meta.key)) {
+    throw crmError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'A valid Idempotency-Key header is required.');
+  }
+  if (typeof meta.requestHash !== 'string' || !/^[a-f0-9]{64}$/.test(meta.requestHash)) {
+    throw crmError(400, 'INVALID_REQUEST_HASH', 'The canonical request hash is invalid.');
+  }
+  return withTransaction(getDatabase, persist, (database) => {
+    const existing = queryOne(database, `
+      SELECT request_hash, operation_state, response_status, response_json
+      FROM idempotency_records
+      WHERE workspace_id = ? AND actor_user_id = ? AND http_method = ?
+        AND normalized_route = ? AND key = ?
+    `, [meta.workspaceId, meta.actorId, meta.method, meta.route, meta.key]);
+    if (existing) {
+      if (existing.request_hash !== meta.requestHash) {
+        throw crmError(409, 'IDEMPOTENCY_CONFLICT', 'The Idempotency-Key was already used with a different request body.');
+      }
+      if (existing.operation_state !== 'completed' || !existing.response_json) {
+        throw crmError(409, 'OPERATION_IN_PROGRESS', 'An operation with this Idempotency-Key is still in progress.');
+      }
+      return { status: existing.response_status, body: JSON.parse(existing.response_json), replayed: true };
+    }
+
+    const now = meta.now;
+    const recordId = meta.id || crypto.randomUUID();
+    database.run(`
+      INSERT INTO idempotency_records (
+        id,workspace_id,actor_user_id,http_method,normalized_route,key,request_hash,
+        operation_state,created_at,expires_at
+      ) VALUES (?,?,?,?,?,?,?,'pending',?,?)
+    `, [
+      recordId, meta.workspaceId, meta.actorId, meta.method, meta.route, meta.key,
+      meta.requestHash, now, new Date(Date.parse(now) + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    ]);
+    const result = operation(database);
+    database.run(`
+      UPDATE idempotency_records
+      SET operation_state = 'completed', response_status = ?, response_json = ?
+      WHERE id = ?
+    `, [result.status, JSON.stringify(result.body), recordId]);
+    return { ...result, replayed: false };
+  });
+}
+
+function insertAudit(database, event) {
+  database.run(`
+    INSERT INTO audit_events (
+      id,workspace_id,actor_user_id,actor_type,action,entity_type,entity_id,
+      before_json,after_json,reason,correlation_id,occurred_at
+    ) VALUES (?,?,?,'human',?,?,?,?,?,?,?,?)
+  `, [
+    event.id, event.workspaceId, event.actorId, event.action, event.entityType,
+    event.entityId, event.before ? JSON.stringify(event.before) : null,
+    event.after ? JSON.stringify(event.after) : null, event.reason || null,
+    event.correlationId || null, event.at,
+  ]);
+}
+
 export function createCrmStore(getDatabase, persist) {
   return Object.freeze({
     workspaceId() {
@@ -134,6 +222,214 @@ export function createCrmStore(getDatabase, persist) {
           INSERT INTO audit_events (id,workspace_id,actor_type,action,entity_type,occurred_at)
           VALUES (?,?,'system','auth.login_failed','authentication',?)
         `, [auditId, workspaceId, at]);
+      });
+    },
+
+    listLeads({ workspaceId, actorId, role, permissions = [], status, limit = 25, afterCreatedAt, afterId }) {
+      const visibleAll = role === 'agency_owner' || permissions.includes('lead.read.all');
+      const clauses = ['workspace_id = ?'];
+      const values = [workspaceId];
+      if (!visibleAll) {
+        if (!['sales','agency_operator'].includes(role)) return [];
+        clauses.push('owner_user_id = ?');
+        values.push(actorId);
+      }
+      if (status) {
+        clauses.push('status = ?');
+        values.push(status);
+      }
+      if (afterCreatedAt && afterId) {
+        clauses.push('(created_at < ? OR (created_at = ? AND id < ?))');
+        values.push(afterCreatedAt, afterCreatedAt, afterId);
+      }
+      values.push(Math.min(Math.max(Number(limit) || 25, 1), 100));
+      return queryAll(getDatabase(), `
+        SELECT * FROM leads WHERE ${clauses.join(' AND ')}
+        ORDER BY created_at DESC, id DESC LIMIT ?
+      `, values).map(mapLead);
+    },
+
+    getLead({ workspaceId, actorId, role, permissions = [], leadId }) {
+      const visibleAll = role === 'agency_owner' || permissions.includes('lead.read.all');
+      const clauses = ['workspace_id = ?', 'id = ?'];
+      const values = [workspaceId, leadId];
+      if (!visibleAll) {
+        if (!['sales','agency_operator'].includes(role)) return null;
+        clauses.push('owner_user_id = ?');
+        values.push(actorId);
+      }
+      const row = queryOne(getDatabase(), `SELECT * FROM leads WHERE ${clauses.join(' AND ')}`, values);
+      if (!row) return null;
+      const contacts = queryAll(getDatabase(), `
+        SELECT c.id,c.first_name,c.last_name,c.email,c.phone,c.job_title,
+               lc.relationship_type,lc.is_primary
+        FROM lead_contacts AS lc
+        INNER JOIN contacts AS c ON c.workspace_id = lc.workspace_id AND c.id = lc.contact_id
+        WHERE lc.workspace_id = ? AND lc.lead_id = ? AND lc.ended_at IS NULL
+        ORDER BY lc.is_primary DESC,c.last_name,c.first_name
+      `, [workspaceId, leadId]).map((contact) => ({
+        id: contact.id, firstName: contact.first_name, lastName: contact.last_name,
+        email: contact.email, phone: contact.phone, jobTitle: contact.job_title,
+        relationshipType: contact.relationship_type, isPrimary: Boolean(contact.is_primary),
+      }));
+      return { ...mapLead(row), contacts };
+    },
+
+    createLead({ actor, payload, idempotency, ids }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const normalizedCompanyName = payload.companyName.normalize('NFKC').trim().replace(/\\s+/g, ' ').toLowerCase();
+        const duplicateCandidates = queryAll(database, `
+          SELECT id,'lead' AS type,company_name AS name,status
+          FROM leads
+          WHERE workspace_id = ? AND normalized_company_name = ? AND status <> 'disqualified'
+          ORDER BY created_at DESC LIMIT 5
+        `, [actor.workspaceId, normalizedCompanyName]);
+        let contactId = null;
+        if (payload.primaryContact?.email) {
+          const normalizedEmail = payload.primaryContact.email.normalize('NFKC').trim().toLowerCase();
+          const existingContact = queryOne(database, 'SELECT id FROM contacts WHERE workspace_id = ? AND normalized_email = ?', [actor.workspaceId, normalizedEmail]);
+          if (existingContact) {
+            throw crmError(409, 'DUPLICATE_CONTACT', 'A contact with this email already exists in the workspace.', { contactId: existingContact.id });
+          }
+        }
+        database.run(`
+          INSERT INTO leads (
+            id,workspace_id,company_name,normalized_company_name,source,status,owner_user_id,
+            need_summary,next_follow_up_at,created_by_user_id,created_at,updated_at,version
+          ) VALUES (?,?,?,?,?,'new',?,?,?,?,?,?,1)
+        `, [
+          ids.leadId, actor.workspaceId, payload.companyName.trim(), normalizedCompanyName,
+          payload.source, actor.actorId, payload.needSummary ?? null, payload.nextFollowUpAt ?? null,
+          actor.actorId, idempotency.now, idempotency.now,
+        ]);
+        if (payload.primaryContact) {
+          contactId = ids.contactId;
+          const contact = payload.primaryContact;
+          const normalizedEmail = contact.email ? contact.email.normalize('NFKC').trim().toLowerCase() : null;
+          database.run(`
+            INSERT INTO contacts (
+              id,workspace_id,first_name,last_name,email,normalized_email,phone,normalized_phone,
+              job_title,created_by_user_id,created_at,updated_at,version
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?, ?,1)
+          `, [
+            contactId, actor.workspaceId, contact.firstName.trim(), contact.lastName?.trim() || '',
+            contact.email?.trim() || null, normalizedEmail, contact.phone?.trim() || null,
+            null, contact.jobTitle?.trim() || null, actor.actorId, idempotency.now, idempotency.now,
+          ]);
+          database.run(`
+            INSERT INTO lead_contacts (id,workspace_id,lead_id,contact_id,relationship_type,is_primary,created_at)
+            VALUES (?,?,?,?, 'decision_maker',1,?)
+          `, [ids.leadContactId, actor.workspaceId, ids.leadId, contactId, idempotency.now]);
+        }
+        const row = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, ids.leadId]);
+        const lead = mapLead(row);
+        insertAudit(database, {
+          id: ids.auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'lead.created', entityType: 'lead', entityId: ids.leadId,
+          after: lead, at: idempotency.now,
+        });
+        return { status: 201, body: { data: { lead, duplicateCandidates } } };
+      });
+    },
+
+    updateLead({ actor, leadId, expectedVersion, changes, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+          throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        }
+        if (lead.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The lead has changed since it was loaded.');
+        if (lead.status === 'converted') throw crmError(409, 'LEAD_ALREADY_CONVERTED', 'A converted lead cannot be edited.');
+        const companyName = changes.companyName ?? lead.company_name;
+        const normalizedCompanyName = companyName.normalize('NFKC').trim().replace(/\\s+/g, ' ').toLowerCase();
+        const needSummary = Object.hasOwn(changes, 'needSummary') ? changes.needSummary : lead.need_summary;
+        const nextFollowUpAt = Object.hasOwn(changes, 'nextFollowUpAt') ? changes.nextFollowUpAt : lead.next_follow_up_at;
+        database.run(`
+          UPDATE leads SET company_name = ?, normalized_company_name = ?, need_summary = ?,
+            next_follow_up_at = ?, updated_at = ?, version = version + 1
+          WHERE workspace_id = ? AND id = ? AND version = ?
+        `, [companyName, normalizedCompanyName, needSummary, nextFollowUpAt, idempotency.now, actor.workspaceId, leadId, expectedVersion]);
+        const updated = mapLead(queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]));
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'lead.updated', entityType: 'lead', entityId: leadId,
+          before: mapLead(lead), after: updated, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { lead: updated } } };
+      });
+    },
+
+    transitionLead({ actor, leadId, expectedVersion, toStatus, reason, qualificationOutcome, disqualificationReason, nextFollowUpAt, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        if (!lead || (actor.role !== 'agency_owner' && lead.owner_user_id !== actor.actorId && !actor.permissions.includes('lead.read.all'))) {
+          throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        }
+        if (lead.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The lead has changed since it was loaded.');
+        const transitions = {
+          new: ['qualifying','nurture','disqualified'],
+          qualifying: ['qualified','nurture','disqualified'],
+          qualified: ['nurture'],
+          nurture: ['qualifying'],
+          disqualified: [],
+          converted: [],
+        };
+        if (!transitions[lead.status]?.includes(toStatus)) throw crmError(409, 'INVALID_LEAD_TRANSITION', 'This lead status transition is not allowed.');
+        if (toStatus === 'qualified') {
+          if (!qualificationOutcome?.trim()) throw crmError(422, 'QUALIFICATION_OUTCOME_REQUIRED', 'Qualification outcome is required.');
+          const contactable = queryOne(database, `
+            SELECT 1 FROM lead_contacts lc JOIN contacts c
+              ON c.workspace_id = lc.workspace_id AND c.id = lc.contact_id
+            WHERE lc.workspace_id = ? AND lc.lead_id = ? AND lc.ended_at IS NULL
+              AND (c.email IS NOT NULL OR c.phone IS NOT NULL) LIMIT 1
+          `, [actor.workspaceId, leadId]);
+          if (!contactable && !reason?.trim()) throw crmError(422, 'CONTACTABILITY_EXCEPTION_REQUIRED', 'A reason is required when qualifying a lead without a contactable contact.');
+        }
+        if (toStatus === 'disqualified' && !disqualificationReason?.trim()) throw crmError(422, 'DISQUALIFICATION_REASON_REQUIRED', 'A disqualification reason is required.');
+        if (toStatus === 'nurture' && !nextFollowUpAt && !reason?.trim()) throw crmError(422, 'NURTURE_FOLLOW_UP_REQUIRED', 'A follow-up date or explicit no-follow-up reason is required.');
+        database.run(`
+          UPDATE leads SET status = ?, qualification_outcome = ?, disqualification_reason = ?,
+            next_follow_up_at = ?, updated_at = ?, version = version + 1
+          WHERE workspace_id = ? AND id = ? AND version = ?
+        `, [
+          toStatus,
+          toStatus === 'qualified' ? qualificationOutcome.trim() : lead.qualification_outcome,
+          toStatus === 'disqualified' ? disqualificationReason.trim() : lead.disqualification_reason,
+          toStatus === 'nurture' ? (nextFollowUpAt ?? null) : lead.next_follow_up_at,
+          idempotency.now, actor.workspaceId, leadId, expectedVersion,
+        ]);
+        const updated = mapLead(queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]));
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'lead.status_changed', entityType: 'lead', entityId: leadId,
+          before: mapLead(lead), after: updated, reason, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { lead: updated } } };
+      });
+    },
+
+    assignLead({ actor, leadId, assigneeUserId, reason, expectedVersion, idempotency, auditId }) {
+      return idempotentMutation(getDatabase, persist, idempotency, (database) => {
+        if (actor.role !== 'agency_owner') throw crmError(403, 'FORBIDDEN', 'Only the Agency Owner may reassign leads.');
+        const lead = queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]);
+        if (!lead) throw crmError(404, 'LEAD_NOT_FOUND', 'Lead was not found.');
+        if (lead.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The lead has changed since it was loaded.');
+        const assignee = queryOne(database, `
+          SELECT user_id FROM workspace_memberships
+          WHERE workspace_id = ? AND user_id = ? AND status = 'active'
+            AND role IN ('sales','agency_operator')
+        `, [actor.workspaceId, assigneeUserId]);
+        if (!assignee) throw crmError(404, 'ASSIGNEE_NOT_FOUND', 'The assignee is not an active Sales or Operator member.');
+        database.run('UPDATE leads SET owner_user_id = ?, updated_at = ?, version = version + 1 WHERE workspace_id = ? AND id = ?', [
+          assigneeUserId, idempotency.now, actor.workspaceId, leadId,
+        ]);
+        const updated = mapLead(queryOne(database, 'SELECT * FROM leads WHERE workspace_id = ? AND id = ?', [actor.workspaceId, leadId]));
+        insertAudit(database, {
+          id: auditId, workspaceId: actor.workspaceId, actorId: actor.actorId,
+          action: 'lead.assigned', entityType: 'lead', entityId: leadId,
+          before: mapLead(lead), after: updated, reason, at: idempotency.now,
+        });
+        return { status: 200, body: { data: { lead: updated } } };
       });
     },
 
