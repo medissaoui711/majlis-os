@@ -678,6 +678,7 @@ export function createCrmStore(getDatabase, persist) {
       if (opportunityId) { clauses.push('a.opportunity_id = ?'); values.push(opportunityId); }
       if (contactId) { clauses.push('a.contact_id = ?'); values.push(contactId); }
       if (contextClientId) { clauses.push('a.context_client_id = ?'); values.push(contextClientId); }
+      clauses.push("(a.contact_id IS NULL OR EXISTS (SELECT 1 FROM client_contacts cc WHERE cc.workspace_id = a.workspace_id AND cc.client_id = a.context_client_id AND cc.contact_id = a.contact_id AND cc.valid_to IS NULL))");
       if (actor.role !== 'agency_owner') {
         clauses.push(`(
           EXISTS (SELECT 1 FROM leads l WHERE l.workspace_id = a.workspace_id AND l.id = a.lead_id
@@ -714,7 +715,7 @@ export function createCrmStore(getDatabase, persist) {
     getActivity({ actor, activityId }) {
       const database = getDatabase();
       const row = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
-      if (!row) return null;
+      if (!row || (row.contact_id && !hasCurrentClientContact(database, actor.workspaceId, row.context_client_id, row.contact_id))) return null;
       if (actor.role !== 'agency_owner') {
         const now = new Date().toISOString();
         let visible = false;
@@ -796,7 +797,7 @@ export function createCrmStore(getDatabase, persist) {
     updateActivity({ actor, activityId, expectedVersion, changes, idempotency, auditId }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         const activity = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
-        if (!activity) throw crmError(404, 'ACTIVITY_NOT_FOUND', 'Activity was not found.');
+        if (!activity || (activity.contact_id && !hasCurrentClientContact(database, actor.workspaceId, activity.context_client_id, activity.contact_id))) throw crmError(404, 'ACTIVITY_NOT_FOUND', 'Activity was not found.');
         if (activity.version !== expectedVersion) throw crmError(409, 'CONCURRENT_MODIFICATION', 'The activity has changed since it was loaded.');
         const canUpdate = actor.role === 'agency_owner'
           || (activity.created_by_user_id === actor.actorId && (
@@ -829,7 +830,7 @@ export function createCrmStore(getDatabase, persist) {
     completeActivity({ actor, activityId, idempotency, auditId, reason }) {
       return idempotentMutation(getDatabase, persist, idempotency, (database) => {
         const activity = queryOne(database, 'SELECT * FROM activities WHERE workspace_id = ? AND id = ?', [actor.workspaceId, activityId]);
-        if (!activity) throw crmError(404, 'ACTIVITY_NOT_FOUND', 'Activity was not found.');
+        if (!activity || (activity.contact_id && !hasCurrentClientContact(database, actor.workspaceId, activity.context_client_id, activity.contact_id))) throw crmError(404, 'ACTIVITY_NOT_FOUND', 'Activity was not found.');
         if (activity.completed_at) return { status: 200, body: { data: { activityId, completedAt: activity.completed_at, completedByUserId: activity.completed_by_user_id } } };
         const canComplete = actor.role === 'agency_owner'
           || (activity.created_by_user_id === actor.actorId && (
