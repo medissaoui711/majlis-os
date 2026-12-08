@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { AppProvider } from '../src/context/AppContext';
 import App from '../src/App';
 
@@ -64,7 +64,7 @@ describe('review intake UI', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Create review' }));
 
-    expect(await screen.findByRole('status')).toHaveTextContent('Review intake created.');
+    expect((await screen.findByRole('status')).textContent).toContain('Review intake created.');
     expect(screen.getByText('Review customer portal')).toBeTruthy();
 
     const request = vi.mocked(fetch).mock.calls.find(([url, init]) => String(url) === '/api/review' && init?.method === 'POST');
